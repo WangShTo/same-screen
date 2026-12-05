@@ -1,3 +1,5 @@
+import { newId } from './id'
+
 export interface Identity {
   id: string
   name: string
@@ -39,10 +41,6 @@ function readColor(): string {
   } catch {
     return ''
   }
-}
-
-function newId(): string {
-  return crypto.randomUUID()
 }
 
 /** 读取本机身份；昵称可能为空（首次），颜色和 id 一定存在。 */

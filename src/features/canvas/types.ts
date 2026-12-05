@@ -1,3 +1,5 @@
+import { newId } from '@/lib/id'
+
 export type ShapeType = 'pen' | 'rect' | 'arrow' | 'text'
 
 export type Shape = {
@@ -31,7 +33,8 @@ export const PEN_COLORS = ['#e8edf7', '#6ea8fe', '#7ee0a8', '#f2b878', '#f07f8a'
 export const STROKE_WIDTHS = [2, 4, 7] as const
 
 export function shapeId(): string {
-  return crypto.randomUUID()
+  // 走 newId：局域网 http 下 crypto.randomUUID 不存在（见 src/lib/id.ts）
+  return newId()
 }
 
 /** 后端存的是 Y.Map 里的普通对象，取出来先做一次形状校验，脏数据不至于把画板炸掉 */
