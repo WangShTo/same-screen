@@ -30,6 +30,8 @@ function read(meta: Y.Map<unknown>): Snapshot {
 
 export type RoomTimer = {
   running: boolean
+  /** 正在跑且已归零：UI 显示「时间到」，播放键变为重新计时 */
+  finished: boolean
   remainingMs: number
   durationMs: number
   start: () => void
@@ -77,10 +79,16 @@ export function useTimer(ydoc: Y.Doc): RoomTimer {
 
   const running = snapshot.endsAt !== null
   const remainingMs = running ? Math.max(0, (snapshot.endsAt ?? 0) - now) : snapshot.remainingMs
+  const finished = running && remainingMs === 0
 
   function start() {
-    if (snapshot.endsAt !== null) return
-    const base = Math.min(Math.max(snapshot.remainingMs, 1000), snapshot.durationMs)
+    // 跑完停在 00:00（或暂停时剩余量已归零）：从整段时长重新开始，而不是从 1 秒续跑
+    const expired = snapshot.endsAt !== null && Date.now() >= snapshot.endsAt
+    if (snapshot.endsAt !== null && !expired) return
+    const base =
+      expired || snapshot.remainingMs <= 0
+        ? snapshot.durationMs
+        : Math.min(Math.max(snapshot.remainingMs, 1000), snapshot.durationMs)
     withLocalOrigin(ydoc, () => {
       meta.set(KEY_REMAINING, base)
       meta.set(KEY_ENDS_AT, Date.now() + base)
@@ -114,6 +122,7 @@ export function useTimer(ydoc: Y.Doc): RoomTimer {
 
   return {
     running,
+    finished,
     remainingMs,
     durationMs: snapshot.durationMs,
     start,

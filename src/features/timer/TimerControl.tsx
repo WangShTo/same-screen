@@ -8,25 +8,33 @@ type Props = {
 /** 顶栏里的同步计时器：两端看到同一个剩余时间。 */
 export function TimerControl({ timer }: Props) {
   const minutes = Math.round(timer.durationMs / 60000)
-  const low = timer.remainingMs <= 60_000
+  const finished = timer.finished
+  const low = !finished && timer.remainingMs <= 60_000
+  const showPause = timer.running && !finished
 
   return (
     <div className="flex items-center gap-1 rounded-lg border border-line bg-panel px-1.5 py-1">
       <span
-        className={`w-11 text-center font-mono text-sm tabular-nums ${low ? 'text-[#f2b878]' : 'text-fg-dim'}`}
-        title="两端看到同一个倒计时"
+        className={`w-11 rounded text-center tabular-nums ${
+          finished
+            ? 'bg-amber-500/10 px-0.5 text-[13px] font-medium text-amber-300'
+            : low
+              ? 'font-mono text-sm text-[#f2b878]'
+              : 'font-mono text-sm text-fg-dim'
+        }`}
+        title={finished ? '时间到' : '两端看到同一个倒计时'}
       >
-        {formatRemaining(timer.remainingMs)}
+        {finished ? '时间到' : formatRemaining(timer.remainingMs)}
       </span>
 
       <button
         type="button"
-        onClick={timer.running ? timer.pause : timer.start}
+        onClick={showPause ? timer.pause : timer.start}
         className="grid h-6 w-6 place-items-center rounded text-fg-faint hover:bg-panel-2 hover:text-fg"
-        title={timer.running ? '暂停（两端同步）' : '开始（两端同步）'}
-        aria-label={timer.running ? '暂停计时' : '开始计时'}
+        title={finished ? '重新计时（两端同步）' : showPause ? '暂停（两端同步）' : '开始（两端同步）'}
+        aria-label={finished ? '重新开始计时' : showPause ? '暂停计时' : '开始计时'}
       >
-        {timer.running ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+        {showPause ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
       </button>
 
       <button

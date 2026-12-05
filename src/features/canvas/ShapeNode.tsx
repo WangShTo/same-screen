@@ -1,10 +1,11 @@
+import { memo } from 'react'
 import { Arrow, Line, Rect, Text } from 'react-konva'
 import type { Shape } from './types'
 
 type Props = { shape: Shape }
 
 /** 图元渲染：回放页也复用它（readonly 只是不挂交互，不影响画） */
-export function ShapeNode({ shape }: Props) {
+function ShapeNodeBase({ shape }: Props) {
   switch (shape.type) {
     case 'pen':
       return (
@@ -16,6 +17,7 @@ export function ShapeNode({ shape }: Props) {
           lineCap="round"
           lineJoin="round"
           tension={0.35}
+          hitStrokeWidth={12}
           perfectDrawEnabled={false}
         />
       )
@@ -43,6 +45,7 @@ export function ShapeNode({ shape }: Props) {
           strokeWidth={shape.width}
           pointerLength={9 + shape.width}
           pointerWidth={9 + shape.width}
+          hitStrokeWidth={12}
           perfectDrawEnabled={false}
         />
       )
@@ -60,3 +63,6 @@ export function ShapeNode({ shape }: Props) {
       )
   }
 }
+
+/** 图元对象引用不变就不重渲染，画布图元多时省掉大量重复绘制 */
+export const ShapeNode = memo(ShapeNodeBase)

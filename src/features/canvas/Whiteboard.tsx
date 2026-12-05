@@ -55,6 +55,10 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
   const [draft, setDraft] = useState<Shape | null>(null)
   const [textDraft, setTextDraft] = useState<{ x: number; y: number; value: string } | null>(null)
   const [peerCursors, setPeerCursors] = useState<PeerCursor[]>([])
+  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const [spaceHeld, setSpaceHeld] = useState(false)
+  const [panning, setPanning] = useState(false)
+  const panDragRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
   const lastSentRef = useRef(0)
 
   // 共享图元跟着 Y.Map 走，不另存一份
@@ -133,6 +137,34 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [setTool, undoManager])
 
+  // 空格是平移修饰键；输入框/可编辑区里不拦截，保证能正常打空格
+  useEffect(() => {
+    const isEditable = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null
+      if (!el) return false
+      if (el.isContentEditable) return true
+      return /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(el.tagName)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || isEditable(event.target)) return
+      event.preventDefault()
+      setSpaceHeld(true)
+    }
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code !== 'Space') return
+      setSpaceHeld(false)
+    }
+    const onBlur = () => setSpaceHeld(false)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [])
+
   // 导出 PNG 用
   useEffect(() => {
     return registerCanvasSnapshot(() => {
@@ -148,8 +180,15 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
     return () => window.cancelAnimationFrame(id)
   }, [textDraft])
 
+  useEffect(() => {
+    return () => {
+      awareness?.setLocalStateField('board', null)
+    }
+  }, [awareness])
+
   function pointer(): { x: number; y: number } | null {
-    return stageRef.current?.getPointerPosition() ?? null
+    // 平移后必须用相对坐标：绘制/文字/远端光标都存画板本地坐标
+    return stageRef.current?.getRelativePointerPosition() ?? null
   }
 
   function commit(shape: Shape) {
@@ -158,8 +197,12 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
     })
   }
 
-  function eraseAt(pos: { x: number; y: number }) {
-    const node = stageRef.current?.getIntersection(pos)
+  function eraseAt() {
+    const stage = stageRef.current
+    // getIntersection 吃的是舞台屏幕坐标，不能换成 getRelativePointerPosition
+    const screen = stage?.getPointerPosition()
+    if (!stage || !screen) return
+    const node = stage.getIntersection(screen)
     const id = node?.id()
     if (!id || !map.has(id)) return
     withLocalOrigin(ydoc, () => {
@@ -168,12 +211,25 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
   }
 
   function handlePointerDown(event: Konva.KonvaEventObject<PointerEvent>) {
-    if (event.evt.button !== 0) return
+    const button = event.evt.button
+    // 中键或空格+左键 = 平移，不进入绘制
+    if (button === 1 || (button === 0 && spaceHeld)) {
+      event.evt.preventDefault()
+      panDragRef.current = {
+        x: event.evt.clientX,
+        y: event.evt.clientY,
+        panX: pan.x,
+        panY: pan.y,
+      }
+      setPanning(true)
+      return
+    }
+    if (button !== 0) return
     const pos = pointer()
     if (!pos) return
 
     if (tool === 'eraser') {
-      eraseAt(pos)
+      eraseAt()
       return
     }
 
@@ -202,12 +258,18 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
   }
 
   function handlePointerMove(event: Konva.KonvaEventObject<PointerEvent>) {
+    const drag = panDragRef.current
+    if (drag) {
+      setPan({ x: drag.panX + event.evt.clientX - drag.x, y: drag.panY + event.evt.clientY - drag.y })
+      return
+    }
+
     const pos = pointer()
     if (!pos) return
     publishPointer(pos)
 
     if (tool === 'eraser') {
-      if (event.evt.buttons === 1 || event.evt.pointerType === 'touch') eraseAt(pos)
+      if (event.evt.buttons === 1 || event.evt.pointerType === 'touch') eraseAt()
       return
     }
 
@@ -235,7 +297,11 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
   }
 
   function handlePointerUp() {
-    if (awareness) awareness.setLocalStateField('board', null)
+    if (panDragRef.current) {
+      panDragRef.current = null
+      setPanning(false)
+      return
+    }
     const shape = draft
     startRef.current = null
     pointsRef.current = []
@@ -262,6 +328,16 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
     }
   }
 
+  function handlePointerLeave() {
+    // 远端光标只在离开画板和卸载时清空，抬笔不清
+    if (awareness) awareness.setLocalStateField('board', null)
+    if (panDragRef.current) {
+      panDragRef.current = null
+      setPanning(false)
+    }
+    handlePointerUp()
+  }
+
   function commitText() {
     const draftText = textDraft
     setTextDraft(null)
@@ -284,17 +360,27 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
   return (
     <div
       ref={wrapRef}
-      className="relative h-full w-full overflow-hidden bg-ink"
-      style={{ cursor: CURSOR[tool] ?? 'default', touchAction: 'none' }}
+      className="grid-bg relative h-full w-full overflow-hidden bg-ink"
+      style={{
+        cursor: panning ? 'grabbing' : spaceHeld ? 'grab' : CURSOR[tool] ?? 'default',
+        touchAction: 'none',
+        backgroundPosition: `${pan.x}px ${pan.y}px`,
+      }}
     >
       <Stage
         ref={stageRef}
         width={size.w}
         height={size.h}
+        x={pan.x}
+        y={pan.y}
+        onMouseDown={(event) => {
+          // 中键在 Chrome 会触发自动滚动，mousedown 阶段拦掉
+          if (event.evt.button === 1) event.evt.preventDefault()
+        }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerLeave={handlePointerUp}
+        onPointerLeave={handlePointerLeave}
       >
         <Layer listening={tool === 'eraser'}>{shapes.map((shape) => <ShapeNode key={shape.id} shape={shape} />)}</Layer>
         <Layer listening={false}>
@@ -309,6 +395,17 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
       </Stage>
 
       <CanvasToolbar />
+
+      {(pan.x !== 0 || pan.y !== 0) && (
+        <button
+          type="button"
+          onClick={() => setPan({ x: 0, y: 0 })}
+          className="absolute bottom-3 right-3 z-10 rounded-lg border border-line bg-panel/90 px-2 py-1 text-[11px] text-fg-dim backdrop-blur transition-colors hover:text-fg"
+          title="重置画板平移"
+        >
+          回到原点
+        </button>
+      )}
 
       {textDraft && (
         <input
@@ -327,7 +424,7 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
           onBlur={commitText}
           placeholder="输入文字，回车确认"
           className="absolute z-20 min-w-40 rounded-md border border-accent/60 bg-ink/95 px-2 py-1 text-[15px] text-fg outline-none placeholder:text-fg-faint"
-          style={{ left: textDraft.x, top: textDraft.y, color }}
+          style={{ left: textDraft.x + pan.x, top: textDraft.y + pan.y, color }}
         />
       )}
 

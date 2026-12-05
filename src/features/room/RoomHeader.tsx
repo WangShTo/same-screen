@@ -1,7 +1,8 @@
-import { Link } from 'react-router'
-import { Copy, LogOut } from 'lucide-react'
+import { Link, useNavigate } from 'react-router'
+import { History, LogOut } from 'lucide-react'
 import { Button } from '@/components/Button'
 import { ExportMenu } from '@/features/export/ExportMenu'
+import { SharePopover } from '@/features/room/SharePopover'
 import { TimerControl } from '@/features/timer/TimerControl'
 import { useTimer } from '@/features/timer/useTimer'
 import { StatusDot } from '@/features/room/StatusDot'
@@ -27,12 +28,11 @@ type Props = {
   lang: Lang
   status: ConnStatus
   peers: Peer[]
-  copied: boolean
-  onShare: () => void
 }
 
-/** 顶栏：房间码、计时、连接、成员、导出、分享、离开。 */
-export function RoomHeader({ roomId, doc, lang, status, peers, copied, onShare }: Props) {
+/** 顶栏：房间码、计时、连接、成员、导出、分享、回放、离开。 */
+export function RoomHeader({ roomId, doc, lang, status, peers }: Props) {
+  const navigate = useNavigate()
   const timer = useTimer(doc)
   const visible = peers.slice(0, 3)
   const more = peers.length - visible.length
@@ -57,7 +57,7 @@ export function RoomHeader({ roomId, doc, lang, status, peers, copied, onShare }
         <TimerControl timer={timer} />
         <StatusDot status={status} />
 
-        <div className="flex items-center -space-x-1.5">
+        <div className="hidden items-center -space-x-1.5 sm:flex">
           {visible.map((peer) => (
             <Avatar key={peer.clientId} peer={peer} />
           ))}
@@ -70,12 +70,18 @@ export function RoomHeader({ roomId, doc, lang, status, peers, copied, onShare }
 
         <ExportMenu doc={doc} roomId={roomId} lang={lang} />
 
-        <Button variant="outline" onClick={onShare} className="h-8 px-2.5 py-1">
-          <Copy className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">{copied ? '已复制' : '分享'}</span>
-        </Button>
+        <SharePopover roomId={roomId} />
 
-        <Button variant="ghost" className="h-8 px-2 py-1" title="离开房间" onClick={() => window.location.assign('/')}>
+        <Link
+          to={`/room/${roomId}/replay`}
+          className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line px-2.5 text-xs text-fg-dim transition-colors hover:border-fg-faint/50 hover:text-fg"
+          title="回放"
+        >
+          <History className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">回放</span>
+        </Link>
+
+        <Button variant="ghost" className="h-8 px-2 py-1" title="离开房间" onClick={() => navigate('/')}>
           <LogOut className="h-3.5 w-3.5" />
         </Button>
       </div>

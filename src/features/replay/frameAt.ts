@@ -1,7 +1,12 @@
 import { Doc, applyUpdate } from 'yjs'
 import { isShape, type Shape } from '@/features/canvas/types'
 import type { Lang } from '@/features/editor/languages'
-import { langFrom, type ReplayLog } from './api'
+import {
+  langFrom,
+  type ReplayLog,
+  type ReplaySnapshot,
+  type ReplayUpdate,
+} from './api'
 
 export type Frame = {
   code: string
@@ -16,36 +21,113 @@ const fromBase64 = (value: string): Uint8Array =>
   Uint8Array.from(atob(value), (char) => char.charCodeAt(0))
 
 /**
- * 还原某一时刻的画面：从最近的关键帧开始，按 seq 顺序把之后的 update 叠上去。
- * 每次 seek 都新建一个空 Y.Doc —— 回放是只读的，不需要跟真实房间共存。
+ * 回放播放器：base64 只解码一次；顺序播放时在同一个 Y.Doc 上增量 apply，
+ * 往回拖时间轴才从最近的关键帧重建。回放是只读的，doc 只属于这个播放器。
  */
-export function frameAt(log: ReplayLog, atMs: number): Frame {
-  const doc = new Doc()
-  const snap = [...log.snaps].reverse().find((item) => item.t <= atMs)
-  let applied = 0
-  let fromSeq = -1
+export class ReplayPlayer {
+  readonly #log: ReplayLog
+  readonly #updates = new Map<number, Uint8Array>()
+  readonly #snapshots = new Map<number, Uint8Array>()
+  #doc = new Doc()
+  #lastAt = Number.NEGATIVE_INFINITY
+  #next = 0
+  #applied = 0
+  /** 页面卸载后 doc 已销毁；StrictMode 会假卸载一次，所以 frameAt 里发现后重建。 */
+  #destroyed = false
 
-  if (snap) {
-    applyUpdate(doc, fromBase64(snap.s))
-    fromSeq = snap.seq
+  constructor(log: ReplayLog) {
+    this.#log = log
   }
 
-  for (const entry of log.log) {
-    if (entry.seq <= fromSeq || entry.t > atMs) continue
-    applyUpdate(doc, fromBase64(entry.u))
-    applied += 1
+  /** 卸载时释放：Y.Doc 里挂着 observer，别让回放页反复进出攒资源。 */
+  destroy() {
+    this.#doc.destroy()
+    this.#destroyed = true
+    this.#updates.clear()
+    this.#snapshots.clear()
+    this.#lastAt = Number.NEGATIVE_INFINITY
+    this.#next = 0
+    this.#applied = 0
   }
 
-  const shapes: Shape[] = []
-  doc.getMap<Shape>('shapes').forEach((shape) => {
-    if (isShape(shape)) shapes.push(shape)
-  })
+  frameAt(atMs: number): Frame {
+    if (this.#destroyed) {
+      this.#doc = new Doc()
+      this.#destroyed = false
+      this.#lastAt = Number.NEGATIVE_INFINITY
+      this.#next = 0
+      this.#applied = 0
+    }
+    if (this.#lastAt === Number.NEGATIVE_INFINITY || atMs < this.#lastAt) {
+      this.#rebuild(atMs)
+    } else {
+      this.#advance(atMs)
+    }
+    this.#lastAt = atMs
 
-  return {
-    code: doc.getText('code').toString(),
-    notes: doc.getText('notes').toString(),
-    shapes,
-    lang: langFrom(doc.getMap('meta').get('lang')),
-    applied,
+    const shapes: Shape[] = []
+    this.#doc.getMap<Shape>('shapes').forEach((shape) => {
+      if (isShape(shape)) shapes.push(shape)
+    })
+
+    return {
+      code: this.#doc.getText('code').toString(),
+      notes: this.#doc.getText('notes').toString(),
+      shapes,
+      lang: langFrom(this.#doc.getMap('meta').get('lang')),
+      applied: this.#applied,
+    }
+  }
+
+  /** 往回 seek：从最近的关键帧重新叠 update。 */
+  #rebuild(atMs: number) {
+    this.#doc.destroy()
+    this.#doc = new Doc()
+    this.#next = 0
+    this.#applied = 0
+
+    const snap = [...this.#log.snaps].reverse().find((item) => item.t <= atMs)
+    let fromSeq = -1
+    if (snap) {
+      applyUpdate(this.#doc, this.#decodedSnapshot(snap))
+      fromSeq = snap.seq
+    }
+
+    while (this.#next < this.#log.log.length) {
+      const entry = this.#log.log[this.#next]!
+      if (entry.t > atMs) break
+      if (entry.seq > fromSeq) {
+        applyUpdate(this.#doc, this.#decodedUpdate(entry))
+        this.#applied += 1
+      }
+      this.#next += 1
+    }
+  }
+
+  /** 顺序播放：只把目标时间之前还没叠的 update 补上，不重建 doc。 */
+  #advance(atMs: number) {
+    while (this.#next < this.#log.log.length) {
+      const entry = this.#log.log[this.#next]!
+      if (entry.t > atMs) break
+      applyUpdate(this.#doc, this.#decodedUpdate(entry))
+      this.#applied += 1
+      this.#next += 1
+    }
+  }
+
+  #decodedUpdate(entry: ReplayUpdate): Uint8Array {
+    const cached = this.#updates.get(entry.seq)
+    if (cached !== undefined) return cached
+    const bytes = fromBase64(entry.u)
+    this.#updates.set(entry.seq, bytes)
+    return bytes
+  }
+
+  #decodedSnapshot(snap: ReplaySnapshot): Uint8Array {
+    const cached = this.#snapshots.get(snap.seq)
+    if (cached !== undefined) return cached
+    const bytes = fromBase64(snap.s)
+    this.#snapshots.set(snap.seq, bytes)
+    return bytes
   }
 }

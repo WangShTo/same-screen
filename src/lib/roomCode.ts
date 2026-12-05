@@ -26,3 +26,15 @@ export function isValidRoomCode(value: string): boolean {
 export function normalizeRoomCode(value: string): string {
   return value.trim().toLowerCase().replace(/[^a-z0-9]/g, '')
 }
+
+const ROOM_PATH = /\/(?:room|r)\/([^/?#\s]+)/i
+
+/**
+ * 房间码输入框取值：粘贴完整链接（`.../room/abc123` 或 `.../r/abc123`）时自动提码，
+ * 其余输入按普通房间码收敛。
+ */
+export function extractRoomCode(input: string): string {
+  const match = ROOM_PATH.exec(input)
+  if (!match?.[1]) return normalizeRoomCode(input)
+  return normalizeRoomCode(match[1]).slice(0, CODE_LENGTH)
+}

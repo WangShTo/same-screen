@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router'
 import { ArrowLeft, Pause, Play } from 'lucide-react'
 import { isValidRoomCode } from '@/lib/roomCode'
 import { fetchReplayLog, formatClock, type ReplayLog } from '@/features/replay/api'
-import { frameAt } from '@/features/replay/frameAt'
+import { ReplayPlayer } from '@/features/replay/frameAt'
 import { ReplayCanvas } from '@/features/replay/ReplayCanvas'
 import { ReplayCode } from '@/features/replay/ReplayCode'
 
@@ -20,7 +20,7 @@ export default function Replay() {
   const [at, setAt] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1)
-  const [tab, setTab] = useState<'code' | 'board'>('code')
+  const [tab, setTab] = useState<'code' | 'board' | 'notes'>('code')
 
   useEffect(() => {
     if (!valid) return
@@ -72,13 +72,61 @@ export default function Replay() {
     }
   }, [playing, speed, duration])
 
-  const frame = useMemo(() => (log ? frameAt(log, appliedAt) : null), [log, appliedAt])
+  // 播放器缓存解码结果和当前 doc：顺序播放只 apply 增量，往回 seek 才从关键帧重建
+  const player = useMemo(() => (log ? new ReplayPlayer(log) : null), [log])
+  const frame = useMemo(() => (player ? player.frameAt(appliedAt) : null), [player, appliedAt])
+
+  useEffect(() => () => player?.destroy(), [player])
 
   const toggle = useCallback(() => {
     if (!log || duration === 0) return
     setAt((prev) => (prev >= duration ? 0 : prev))
     setPlaying((prev) => !prev)
   }, [log, duration])
+
+  const seek = useCallback(
+    (delta: number) => {
+      if (!log || duration === 0) return
+      setPlaying(false)
+      setAt((prev) => Math.min(Math.max(prev + delta, 0), duration))
+    },
+    [log, duration],
+  )
+
+  // 空格播放/暂停，左右方向键 ±5 秒；焦点在按钮/输入框时让给原生行为
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName
+      if (
+        target?.isContentEditable ||
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        tag === 'BUTTON' ||
+        tag === 'A'
+      ) {
+        return
+      }
+      if (event.code === 'Space') {
+        event.preventDefault()
+        toggle()
+        return
+      }
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        seek(-5000)
+        return
+      }
+      if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        seek(5000)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [toggle, seek])
 
   const empty = !valid || error !== null || (log !== null && log.log.length === 0)
 
@@ -99,7 +147,7 @@ export default function Replay() {
 
         {!empty && (
           <div className="ml-auto flex items-center gap-1">
-            {(['code', 'board'] as const).map((key) => (
+            {(['code', 'board', 'notes'] as const).map((key) => (
               <button
                 key={key}
                 type="button"
@@ -108,7 +156,7 @@ export default function Replay() {
                   tab === key ? 'bg-panel-2 text-fg' : 'text-fg-dim hover:text-fg'
                 }`}
               >
-                {key === 'code' ? '代码' : '画板'}
+                {key === 'code' ? '代码' : key === 'board' ? '画板' : '笔记'}
               </button>
             ))}
           </div>
@@ -123,9 +171,15 @@ export default function Replay() {
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-hidden">
-          {tab === 'code'
-            ? frame && <ReplayCode text={frame.code} lang={frame.lang} />
-            : frame && <ReplayCanvas shapes={frame.shapes} />}
+          {tab === 'code' && frame && <ReplayCode text={frame.code} lang={frame.lang} />}
+          {tab === 'board' && frame && <ReplayCanvas shapes={frame.shapes} />}
+          {tab === 'notes' && frame && (
+            <div className="h-full overflow-auto px-4 py-3">
+              <pre className="whitespace-pre-wrap break-words font-mono text-[13px] leading-6 text-fg-dim">
+                {frame.notes || '（没有笔记）'}
+              </pre>
+            </div>
+          )}
         </div>
       )}
 

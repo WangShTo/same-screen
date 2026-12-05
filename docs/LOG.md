@@ -281,3 +281,22 @@
 - 200 图元下的绘制 p95 22ms、最差 50ms 是 CDP 逐段驱动鼠标时的测量值，真手指连续滑动可能更平滑也可能更糟，没有第二组数据。
 - 正式 Cloudflare 账号部署（`wrangler login` 需要账号）。
 - 开发环境 Durable Object 空闲回收后是否稳定落盘（`perf01` 的 200 图元后来读到 0 条，`perf22` 4 秒后读还在）。
+
+## 优化收口 · 2026-12-05
+
+**做了什么**
+- 局域网兼容：`src/lib/id.ts` 为非 HTTPS 下缺失 `crypto.randomUUID` 提供安全降级。
+- P1（生命周期与入场）：加入房间不再带 `?new=1`；`extractRoomCode()` 支持粘贴完整链接自动提码；`useSeedStarter` 改用 `everSynced` 守卫；`<RoomWorkspace key={id}>` 隔离切房并在 `useRoomSession` 中 StrictMode 安全销毁；离开改 `useNavigate('/')`；计时器归零显示「时间到」并可重计。
+- P2（体验与移动端）：顶栏新增「回放」入口；`SharePopover` 含 6 位码 + `QRCodeSVG` + 复制链接；断线 >1.5s 提示黄条；`<md` 增加单实例「笔记」Tab；`>=xl` 增加左代码右画板 50/50「分屏」Tab；移动端画板收起为单色圆点点击展开 5 色。
+- P3（画板与性能）：`Whiteboard` 启用 `grid-bg` 随 `pan` 偏移、空格+左键/中键平移与「回到原点」、统一相对坐标、远端光标离开才清空；`ShapeNode` 包 `React.memo` 且 `Line`/`Arrow` 设 `hitStrokeWidth={12}`。
+- P4（拆包与回放持久化）：`Room`/`Replay`/`Whiteboard` 改为 `React.lazy`；`ReplayPlayer` 预解码并增量推进 + `destroy()` 清理；回放新增「笔记」Tab 与 `Space`/`←`/`→` 快捷键；`worker/Room.ts` 改为 `replay:meta`/`replay:log:<seq6>`/`replay:snap:<seq6>` 128-key 分批增量写盘并兼容旧 `replay` key；`package.json` 补 description，`index.html` 补内联 SVG favicon。
+
+**已验证**
+- `npm run typecheck` exit 0；`npm run build`（含 `exec-shim.cjs`）583ms 通过，首屏 `index` JS 压至 `323.96 kB`（gzip `102.56 kB`）。
+- `npm run smoke`（配合本地 `wrangler dev --port 8787`）：`PASS 房间同步正常`、`PASS 断线重连正常`。
+- Edge 浏览器（Playwright MCP）全流程实测：粘贴链接提码 `abc234`、建房 `/room/s5pqe9?new=1`、分享二维码、1440×900 分屏（左 600px 代码 / 右 599px 画板 + `grid-bg`）、双标签页代码/笔记/画板同步及 `peers: 2`、390×844 无横向滚动与移动端笔记/5 色浮条、回放页 3 Tab 与播放跳转均通过，业务控制台 0 报错。
+
+**未验证**
+- 画板空格/中键拖拽平移手势与橡皮擦除的真实鼠标/真机触屏操作。
+- 计时器完整倒计时归零后的 UI 切换与旧 `replay` key 在线迁移路径。
+- 正式 Cloudflare 线上部署与 GitHub 仓库右侧 About 字段更新（需浏览器在 GitHub 网页手动填写）。

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { MEMBER_COLORS, loadIdentity, saveIdentity } from '@/lib/identity'
 import { isImeComposing } from '@/lib/keyboard'
-import { isValidRoomCode, newRoomCode, normalizeRoomCode } from '@/lib/roomCode'
+import { extractRoomCode, isValidRoomCode, newRoomCode, normalizeRoomCode } from '@/lib/roomCode'
 
 function nextColor(current: string): string {
   const idx = MEMBER_COLORS.indexOf(current as (typeof MEMBER_COLORS)[number])
@@ -19,9 +19,9 @@ export default function Landing() {
 
   const trimmed = name.trim()
 
-  function enter(roomId: string) {
+  function enter(roomId: string, isNew: boolean) {
     saveIdentity(trimmed, color)
-    navigate(`/room/${roomId}?new=1`)
+    navigate(`/room/${roomId}${isNew ? '?new=1' : ''}`)
   }
 
   function handleCreate() {
@@ -30,7 +30,7 @@ export default function Landing() {
       return
     }
     setError('')
-    enter(newRoomCode())
+    enter(newRoomCode(), true)
   }
 
   function handleJoin() {
@@ -44,7 +44,7 @@ export default function Landing() {
       return
     }
     setError('')
-    enter(normalized)
+    enter(normalized, false)
   }
 
   return (
@@ -112,7 +112,15 @@ export default function Landing() {
               <input
                 value={code}
                 onChange={(event) => {
-                  setCode(normalizeRoomCode(event.target.value))
+                  setCode(extractRoomCode(event.target.value))
+                  setError('')
+                }}
+                onPaste={(event) => {
+                  const text = event.clipboardData.getData('text')
+                  // maxLength 会在 onChange 之前把长链接截断，链接必须在 paste 阶段拦下来
+                  if (!text.includes('/room/') && !text.includes('/r/')) return
+                  event.preventDefault()
+                  setCode(extractRoomCode(text))
                   setError('')
                 }}
                 onKeyDown={(event) => {

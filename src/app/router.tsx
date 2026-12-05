@@ -1,7 +1,22 @@
+import { lazy, Suspense, type ReactNode } from 'react'
 import { createBrowserRouter, Navigate, useParams } from 'react-router'
 import Landing from '@/pages/Landing'
-import Room from '@/pages/Room'
-import Replay from '@/pages/Replay'
+
+// 房间页带着 Konva / CodeMirror / yjs，首屏用不到，按路由拆出去
+const Room = lazy(() => import('@/pages/Room'))
+const Replay = lazy(() => import('@/pages/Replay'))
+
+function PageFallback() {
+  return (
+    <main className="grid min-h-dvh place-items-center bg-ink">
+      <span className="font-mono text-xs text-fg-faint">加载中…</span>
+    </main>
+  )
+}
+
+function LazyPage({ children }: { children: ReactNode }) {
+  return <Suspense fallback={<PageFallback />}>{children}</Suspense>
+}
 
 function ShareRedirect() {
   const { id = '' } = useParams()
@@ -27,8 +42,22 @@ function NotFound() {
 
 export const router = createBrowserRouter([
   { path: '/', element: <Landing /> },
-  { path: '/room/:id', element: <Room /> },
-  { path: '/room/:id/replay', element: <Replay /> },
+  {
+    path: '/room/:id',
+    element: (
+      <LazyPage>
+        <Room />
+      </LazyPage>
+    ),
+  },
+  {
+    path: '/room/:id/replay',
+    element: (
+      <LazyPage>
+        <Replay />
+      </LazyPage>
+    ),
+  },
   { path: '/r/:id', element: <ShareRedirect /> },
   { path: '*', element: <NotFound /> },
 ])

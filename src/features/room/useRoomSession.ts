@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type YProvider from 'y-partyserver/provider'
 import type * as Y from 'yjs'
 import { createRoomProvider } from '@/lib/provider'
@@ -32,6 +32,8 @@ export function useRoomSession(roomId: string, identity: Identity): RoomSession 
   const [undoState, setUndoState] = useState<UndoState>({ undo: 0, redo: 0 })
   const [synced, setSynced] = useState(false)
   const [everSynced, setEverSynced] = useState(false)
+  // StrictMode 在开发环境会「卸载再挂载」模拟一次，直接销毁会让复挂载后的文档不可用
+  const aliveRef = useRef(false)
 
   // 连接：必须等 effect 里建，避免 React 渲染期出现副作用
   useEffect(() => {
@@ -55,6 +57,21 @@ export function useRoomSession(roomId: string, identity: Identity): RoomSession 
       next.destroy()
     }
   }, [bundle.doc, roomId, identity.name, identity.color])
+
+  // 释放顺序：provider cleanup 先跑（上面的 effect 声明在前），断开连接后再销毁
+  // undoManager → doc，避免 provider 还往已销毁的文档里写。
+  // 推迟一个宏任务：StrictMode 模拟卸载后会立刻重新挂载，此时取消释放。
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+      window.setTimeout(() => {
+        if (aliveRef.current) return
+        bundle.undoManager.destroy()
+        bundle.doc.destroy()
+      }, 0)
+    }
+  }, [bundle])
 
   // 语言跟随 meta.lang（所有人看到同一个语言）
   useEffect(() => {
