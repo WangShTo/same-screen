@@ -1,11 +1,14 @@
+import type { Lang } from './languages'
+
 /**
- * 每种语言的默认骨架。
+ * 默认初始内容。
  *
  * 只在**创建房间**的客户端上种一次（见 `useSeedStarter`）：
- * 服务端种会遇到「DO 重启后文档是空的、但客户端手里还有旧内容」的情况，
- * 两边一合并就变成两份骨架。客户端知道自己刚创建房间，种完再进就是唯一真相。
+ * - `code` 模式种 Java 骨架；
+ * - `doc` 模式种极简 Markdown 提纲；
+ * - `board` 模式不塞任何代码，保持画板空白。
  */
-export const STARTER: Record<'java' | 'python' | 'javascript', string> = {
+export const STARTER: Record<Lang, string> = {
   java: `public class Main {
     public static void main(String[] args) {
         // 在这里写代码，对面能实时看到
@@ -27,4 +30,10 @@ print(solve([3, 1, 2]))
 
 console.log(solve([3, 1, 2]))
 `,
+  markdown: `# 讨论主题
+
+- 要点 1：在这里写下思路、提纲或题目
+- 要点 2：切到「预览」或宽屏「分屏」实时对照看
+`,
+  plain: '',
 }

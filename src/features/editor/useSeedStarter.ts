@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type * as Y from 'yjs'
+import type { RoomMode } from '@/features/room/mode'
 import { STARTER } from './starter'
 
 type Options = {
@@ -8,20 +9,21 @@ type Options = {
   synced: boolean
   /** 只有点击「创建房间」进来的那个客户端才种骨架 */
   isCreator: boolean
+  readOnly: boolean
+  initialMode: RoomMode
 }
 
 /**
- * 创建房间时种一份当前语言的骨架。
- *
- * 时机很重要：必须等 provider 第一次同步完成（synced 为 true），
- * 否则本地写入会先于服务端状态落地，重连时又可能被覆盖。
- * 用 ref 保证一次会话只尝试一次，不再重复插入。
+ * 创建房间时按所选模式写入初始元数据与轻量起点：
+ * - `code`：写 Java 默认骨架；
+ * - `doc`：写 Markdown 简短提纲；
+ * - `board`：不塞代码，保持空白画板。
  */
-export function useSeedStarter({ ydoc, synced, isCreator }: Options) {
+export function useSeedStarter({ ydoc, synced, isCreator, readOnly, initialMode }: Options) {
   const seeded = useRef(false)
 
   useEffect(() => {
-    if (!isCreator || !synced || seeded.current) return
+    if (!isCreator || readOnly || !synced || seeded.current) return
     const code = ydoc.getText('code')
     const meta = ydoc.getMap('meta')
     if (code.length > 0 || meta.get('seeded') === true) {
@@ -30,9 +32,13 @@ export function useSeedStarter({ ydoc, synced, isCreator }: Options) {
     }
     seeded.current = true
     ydoc.transact(() => {
-      meta.set('lang', 'java')
+      meta.set('mode', initialMode)
+      meta.set('lang', initialMode === 'code' ? 'java' : 'markdown')
       meta.set('seeded', true)
-      if (code.length === 0) code.insert(0, STARTER.java)
+      if (code.length === 0) {
+        if (initialMode === 'code') code.insert(0, STARTER.java)
+        else if (initialMode === 'doc') code.insert(0, STARTER.markdown)
+      }
     })
-  }, [ydoc, synced, isCreator])
+  }, [ydoc, synced, isCreator, readOnly, initialMode])
 }

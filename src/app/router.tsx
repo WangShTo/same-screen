@@ -1,5 +1,6 @@
 import { lazy, Suspense, type ReactNode } from 'react'
-import { createBrowserRouter, Navigate, useParams } from 'react-router'
+import { createBrowserRouter, Navigate, useLocation, useParams } from 'react-router'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
 import Landing from '@/pages/Landing'
 
 // 房间页带着 Konva / CodeMirror / yjs，首屏用不到，按路由拆出去
@@ -15,12 +16,17 @@ function PageFallback() {
 }
 
 function LazyPage({ children }: { children: ReactNode }) {
-  return <Suspense fallback={<PageFallback />}>{children}</Suspense>
+  return (
+    <ErrorBoundary fallbackText="页面加载失败，请重试或刷新">
+      <Suspense fallback={<PageFallback />}>{children}</Suspense>
+    </ErrorBoundary>
+  )
 }
 
 function ShareRedirect() {
   const { id = '' } = useParams()
-  return <Navigate to={`/room/${id}`} replace />
+  const { search } = useLocation()
+  return <Navigate to={`/room/${id}${search}`} replace />
 }
 
 function NotFound() {

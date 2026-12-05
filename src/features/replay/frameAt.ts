@@ -1,6 +1,7 @@
 import { Doc, applyUpdate } from 'yjs'
-import { isShape, type Shape } from '@/features/canvas/types'
+import { isShape, orderShapesForRender, type Shape } from '@/features/canvas/types'
 import type { Lang } from '@/features/editor/languages'
+import { modeFrom, type RoomMode } from '@/features/room/mode'
 import {
   langFrom,
   type ReplayLog,
@@ -13,12 +14,38 @@ export type Frame = {
   notes: string
   shapes: Shape[]
   lang: Lang
+  mode: RoomMode
   /** 这一帧用到了多少条 update，用来在时间轴上标进度 */
   applied: number
 }
 
 const fromBase64 = (value: string): Uint8Array =>
   Uint8Array.from(atob(value), (char) => char.charCodeAt(0))
+
+/**
+ * 统计整段回放在时间轴各分桶内的活跃度（归一化到 0..1），
+ * 综合更新频次与负载权重（贴图、大段代码粘贴会显示为明显峰值）。
+ */
+export function buildActivityBuckets(log: ReplayLog, bucketCount = 60): number[] {
+  const buckets = new Array<number>(bucketCount).fill(0)
+  const duration = log.duration
+  if (duration <= 0 || log.log.length === 0) return buckets
+
+  for (const entry of log.log) {
+    const ratio = Math.min(0.9999, Math.max(0, entry.t / duration))
+    const idx = Math.floor(ratio * bucketCount)
+    // 使用对数权重：单次贴图/大段粘贴能凸显为关键节点，又不会把普通打字完全压平
+    const weight = 1 + Math.log2(1 + entry.u.length / 64) * 0.5
+    buckets[idx] = (buckets[idx] ?? 0) + weight
+  }
+
+  let max = 0
+  for (const v of buckets) {
+    if (v > max) max = v
+  }
+  if (max <= 0) return buckets
+  return buckets.map((v) => v / max)
+}
 
 /**
  * 回放播放器：base64 只解码一次；顺序播放时在同一个 Y.Doc 上增量 apply，
@@ -65,16 +92,18 @@ export class ReplayPlayer {
     }
     this.#lastAt = atMs
 
-    const shapes: Shape[] = []
+    const rawShapes: Shape[] = []
     this.#doc.getMap<Shape>('shapes').forEach((shape) => {
-      if (isShape(shape)) shapes.push(shape)
+      if (isShape(shape)) rawShapes.push(shape)
     })
 
+    const meta = this.#doc.getMap('meta')
     return {
       code: this.#doc.getText('code').toString(),
       notes: this.#doc.getText('notes').toString(),
-      shapes,
-      lang: langFrom(this.#doc.getMap('meta').get('lang')),
+      shapes: orderShapesForRender(rawShapes),
+      lang: langFrom(meta.get('lang')),
+      mode: modeFrom(meta.get('mode')),
       applied: this.#applied,
     }
   }

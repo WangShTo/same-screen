@@ -1,7 +1,7 @@
-import { EditorState } from '@codemirror/state'
+import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView, lineNumbers } from '@codemirror/view'
 import { useEffect, useRef } from 'react'
-import { languageExtension } from '@/features/editor/extensions'
+import { cachedLanguageExtension, loadLanguageExtension } from '@/features/editor/extensions'
 import type { Lang } from '@/features/editor/languages'
 import { sameScreenSyntax, sameScreenTheme } from '@/features/editor/theme'
 
@@ -15,6 +15,7 @@ type Props = { text: string; lang: Lang }
 export function ReplayCode({ text, lang }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
+  const languageCompartment = useRef(new Compartment())
 
   useEffect(() => {
     if (!host.current) return
@@ -24,7 +25,7 @@ export function ReplayCode({ text, lang }: Props) {
         sameScreenTheme,
         sameScreenSyntax,
         lineNumbers(),
-        languageExtension(lang),
+        languageCompartment.current.of(cachedLanguageExtension(lang)),
         EditorState.readOnly.of(true),
         EditorView.editable.of(false),
         EditorView.lineWrapping,
@@ -36,8 +37,21 @@ export function ReplayCode({ text, lang }: Props) {
       instance.destroy()
       view.current = null
     }
-    // 语言变了重建，文本变化走下面的 dispatch
+    // 语言和文本变更都通过下面的 effect 增量 dispatch，不重建编辑器
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    void loadLanguageExtension(lang).then((ext) => {
+      if (!alive) return
+      const instance = view.current
+      if (!instance) return
+      instance.dispatch({ effects: languageCompartment.current.reconfigure(ext) })
+    })
+    return () => {
+      alive = false
+    }
   }, [lang])
 
   useEffect(() => {

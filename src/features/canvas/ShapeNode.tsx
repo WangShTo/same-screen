@@ -1,12 +1,82 @@
-import { memo } from 'react'
-import { Arrow, Line, Rect, Text } from 'react-konva'
+import { memo, useEffect, useState } from 'react'
+import { Arrow, Image as KonvaImage, Line, Rect, Text } from 'react-konva'
 import type { Shape } from './types'
 
 type Props = { shape: Shape }
 
+const decodedImageCache = new Map<string, HTMLImageElement>()
+
+function useDecodedImage(src: string | undefined): HTMLImageElement | null {
+  const [image, setImage] = useState<HTMLImageElement | null>(() =>
+    src ? (decodedImageCache.get(src) ?? null) : null,
+  )
+
+  useEffect(() => {
+    if (!src) {
+      setImage(null)
+      return
+    }
+    const cached = decodedImageCache.get(src)
+    if (cached) {
+      setImage(cached)
+      return
+    }
+    let alive = true
+    const el = new window.Image()
+    el.onload = () => {
+      if (decodedImageCache.size >= 24) {
+        const oldest = decodedImageCache.keys().next().value
+        if (oldest !== undefined) decodedImageCache.delete(oldest)
+      }
+      decodedImageCache.set(src, el)
+      if (alive) setImage(el)
+    }
+    el.src = src
+    return () => {
+      alive = false
+    }
+  }, [src])
+
+  return image
+}
+
+function ImageShapeNode({ shape }: Props) {
+  const image = useDecodedImage(shape.src)
+  if (!image) {
+    return (
+      <Rect
+        id={shape.id}
+        x={shape.x ?? 0}
+        y={shape.y ?? 0}
+        width={shape.w ?? 200}
+        height={shape.h ?? 140}
+        fill="#171c24"
+        stroke="#232a34"
+        strokeWidth={1}
+        cornerRadius={4}
+        perfectDrawEnabled={false}
+      />
+    )
+  }
+  return (
+    <KonvaImage
+      id={shape.id}
+      image={image}
+      x={shape.x ?? 0}
+      y={shape.y ?? 0}
+      width={shape.w ?? image.width}
+      height={shape.h ?? image.height}
+      cornerRadius={4}
+      perfectDrawEnabled={false}
+    />
+  )
+}
+
 /** 图元渲染：回放页也复用它（readonly 只是不挂交互，不影响画） */
 function ShapeNodeBase({ shape }: Props) {
   switch (shape.type) {
+    case 'image':
+      return <ImageShapeNode shape={shape} />
     case 'pen':
       return (
         <Line

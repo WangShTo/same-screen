@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router'
 import { MEMBER_COLORS, loadIdentity, saveIdentity } from '@/lib/identity'
 import { isImeComposing } from '@/lib/keyboard'
 import { extractRoomCode, isValidRoomCode, newRoomCode, normalizeRoomCode } from '@/lib/roomCode'
+import { ROOM_MODES, type RoomMode } from '@/features/room/mode'
 
 function nextColor(current: string): string {
   const idx = MEMBER_COLORS.indexOf(current as (typeof MEMBER_COLORS)[number])
@@ -14,14 +15,20 @@ export default function Landing() {
   const [identity] = useState(loadIdentity)
   const [name, setName] = useState(identity.name)
   const [color, setColor] = useState(identity.color)
+  const [mode, setMode] = useState<RoomMode>('code')
   const [code, setCode] = useState('')
   const [error, setError] = useState('')
 
   const trimmed = name.trim()
 
-  function enter(roomId: string, isNew: boolean) {
+  function enter(roomId: string, isNew: boolean, selectedMode?: RoomMode) {
     saveIdentity(trimmed, color)
-    navigate(`/room/${roomId}${isNew ? '?new=1' : ''}`)
+    if (!isNew) {
+      navigate(`/room/${roomId}`)
+      return
+    }
+    const query = selectedMode && selectedMode !== 'code' ? `?new=1&mode=${selectedMode}` : '?new=1'
+    navigate(`/room/${roomId}${query}`)
   }
 
   function handleCreate() {
@@ -30,7 +37,7 @@ export default function Landing() {
       return
     }
     setError('')
-    enter(newRoomCode(), true)
+    enter(newRoomCode(), true, mode)
   }
 
   function handleJoin() {
@@ -92,6 +99,30 @@ export default function Landing() {
               >
                 <span className="h-3.5 w-3.5 rounded-full" style={{ background: color }} />
               </button>
+            </div>
+
+            <div
+              className="grid grid-cols-3 gap-1 rounded-2xl bg-panel p-1"
+              role="radiogroup"
+              aria-label="房间模式"
+            >
+              {ROOM_MODES.map((item) => {
+                const active = mode === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => setMode(item.id)}
+                    className={`h-9 rounded-xl text-xs font-medium transition-colors ${
+                      active ? 'bg-panel-2 text-fg' : 'text-fg-faint hover:text-fg-dim'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                )
+              })}
             </div>
 
             <button

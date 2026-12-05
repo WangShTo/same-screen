@@ -5,7 +5,7 @@ import * as syncProtocol from 'y-protocols/sync'
 import * as encoding from 'lib0/encoding'
 import * as decoding from 'lib0/decoding'
 
-const base = process.env.ROOM_WS ?? 'ws://127.0.0.1:8787/parties/main/smoke01'
+const base = process.env.ROOM_WS ?? 'ws://127.0.0.1:8787/parties/main/smk234'
 const SYNC = 0
 const verbose = process.env.VERBOSE === '1'
 

@@ -76,6 +76,14 @@ const highlight = HighlightStyle.define([
   { tag: [t.bool, t.null, t.atom], color: '#ff9cac' },
   { tag: [t.variableName, t.definition(t.variableName)], color: '#e7eaee' },
   { tag: [t.tagName, t.angleBracket], color: '#f07178' },
+  { tag: t.heading, color: '#6ea8fe', fontWeight: '600' },
+  { tag: t.strong, color: '#f2f5fa', fontWeight: '600' },
+  { tag: t.emphasis, color: '#c8d2e2', fontStyle: 'italic' },
+  { tag: t.strikethrough, color: '#6b7485', textDecoration: 'line-through' },
+  { tag: t.monospace, color: '#7ee2a8' },
+  { tag: t.quote, color: '#8b93a1', fontStyle: 'italic' },
+  { tag: [t.link, t.url], color: '#6fd3d8' },
+  { tag: t.list, color: '#f5b76b' },
   { tag: t.invalid, color: '#ff5370' },
 ])
 

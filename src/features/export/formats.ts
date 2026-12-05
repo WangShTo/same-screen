@@ -1,6 +1,7 @@
 import type * as Y from 'yjs'
 import type { Lang } from '@/features/editor/languages'
 import { langLabel } from '@/features/editor/languages'
+import { modeFrom } from '@/features/room/mode'
 
 export type ExportContext = {
   doc: Y.Doc
@@ -32,34 +33,42 @@ const SOURCE_EXT: Record<Lang, string> = {
   java: 'java',
   python: 'py',
   javascript: 'js',
+  markdown: 'md',
+  plain: 'txt',
 }
 
 const FENCE: Record<Lang, string> = {
   java: 'java',
   python: 'python',
   javascript: 'javascript',
+  markdown: 'markdown',
+  plain: '',
 }
 
 export const EXPORT_FORMATS: ExportFormat[] = [
   {
     id: 'markdown',
     label: 'Markdown',
-    hint: '题目 + 代码，带语法标记',
+    hint: '笔记 + 正文，完整可读',
     ext: 'md',
     mime: 'text/markdown',
     build: ({ doc, lang }) => {
       const notes = doc.getText('notes').toString().trim()
       const code = doc.getText('code').toString()
-      const parts = [`# 同屏 · 房间记录`, '']
-      if (notes) parts.push('## 题目 / 笔记', '', notes, '')
-      parts.push(`## 代码 · ${langLabel(lang)}`, '', '```' + FENCE[lang], code.replace(/\n$/, ''), '```', '')
+      const parts = ['# 同屏 · 房间记录', '']
+      if (notes) parts.push('## 笔记', '', notes, '')
+      if (lang === 'markdown') {
+        parts.push(code.replace(/\n$/, ''), '')
+      } else {
+        parts.push(`## 正文 · ${langLabel(lang)}`, '', '```' + FENCE[lang], code.replace(/\n$/, ''), '```', '')
+      }
       return parts.join('\n')
     },
   },
   {
     id: 'source',
-    label: '源代码',
-    hint: '只有代码，按当前语言存',
+    label: '主区源文件',
+    hint: '只有主编辑区内容，按当前格式存',
     ext: 'txt',
     mime: 'text/plain',
     build: ({ doc }) => {
@@ -69,7 +78,7 @@ export const EXPORT_FORMATS: ExportFormat[] = [
   {
     id: 'text',
     label: '纯文本',
-    hint: '题目和代码用分隔线隔开',
+    hint: '笔记和主区用分隔线隔开',
     ext: 'txt',
     mime: 'text/plain',
     build: ({ doc }) => {
@@ -81,7 +90,7 @@ export const EXPORT_FORMATS: ExportFormat[] = [
   {
     id: 'json',
     label: 'JSON',
-    hint: '整份房间文档，回放/迁移用',
+    hint: '整份房间文档，支持再导入续传',
     ext: 'json',
     mime: 'application/json',
     build: ({ doc, roomId, lang }) => {
@@ -90,9 +99,10 @@ export const EXPORT_FORMATS: ExportFormat[] = [
       return JSON.stringify(
         {
           app: 'same-screen',
-          version: 1,
+          version: 2,
           room: roomId,
           exportedAt: new Date().toISOString(),
+          mode: modeFrom(meta.mode),
           lang,
           notes: doc.getText('notes').toString(),
           code: doc.getText('code').toString(),

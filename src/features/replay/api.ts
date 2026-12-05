@@ -1,4 +1,4 @@
-import type { Lang } from '@/features/editor/languages'
+import { isLang, type Lang } from '@/features/editor/languages'
 
 export type ReplayUpdate = { seq: number; t: number; u: string }
 export type ReplaySnapshot = { seq: number; t: number; s: string }
@@ -11,11 +11,38 @@ export type ReplayLog = {
   log: ReplayUpdate[]
 }
 
+const FETCH_TIMEOUT_MS = 15_000
+
 /** 服务端把日志挂在同一个 DO 上：GET /parties/main/:room/replay */
-export async function fetchReplayLog(room: string): Promise<ReplayLog> {
-  const res = await fetch(`/parties/main/${room}/replay`)
-  if (!res.ok) throw new Error(`读取回放失败（${res.status}）`)
-  return (await res.json()) as ReplayLog
+export async function fetchReplayLog(room: string, externalSignal?: AbortSignal): Promise<ReplayLog> {
+  const controller = new AbortController()
+  let timedOut = false
+  const timer = window.setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, FETCH_TIMEOUT_MS)
+
+  const onExternalAbort = () => controller.abort()
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      window.clearTimeout(timer)
+      controller.abort()
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+  }
+
+  try {
+    const res = await fetch(`/parties/main/${room}/replay`, { signal: controller.signal })
+    if (!res.ok) throw new Error(`读取回放失败（${res.status}）`)
+    return (await res.json()) as ReplayLog
+  } catch (err: unknown) {
+    if (timedOut) throw new Error('读取回放超时，请重试')
+    throw err
+  } finally {
+    window.clearTimeout(timer)
+    externalSignal?.removeEventListener('abort', onExternalAbort)
+  }
 }
 
 export function formatClock(ms: number): string {
@@ -27,5 +54,5 @@ export function formatClock(ms: number): string {
 
 /** 语言只在 meta 里出现过，回放时也读它。 */
 export function langFrom(value: unknown): Lang {
-  return value === 'python' || value === 'javascript' || value === 'java' ? value : 'java'
+  return isLang(value) ? value : 'java'
 }

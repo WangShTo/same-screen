@@ -298,5 +298,46 @@
 
 **未验证**
 - 画板空格/中键拖拽平移手势与橡皮擦除的真实鼠标/真机触屏操作。
+
+## 安全压缩加固 + V2（方向 A 轻协作讲解空间）· 2026-12-05
+
+**做了什么**
+- **服务端安全、无损压缩与生命周期治理**：`worker/index.ts` 入口前置拦截非法房间码（HTTP 400）；`worker/codec.ts` 引入 Web 原生 `CompressionStream('gzip')` 无损压缩；`worker/Room.ts` 启用 `hibernate: true`、限制单房 20 连接（HTTP 429 + 4429）与单消息 512 KiB、实现 `onLoad`/`onSave` 主文档 gzip + 64 KiB 分块落盘、回放日志落盘即释放内存、末人离房 `ctx.waitUntil` 强刷、闲置 24h 压实回放碎片 / 7d 整房回收；并基于 `y-partyserver` 的 `isReadOnly(connection)` 实现 `?view=1` 协议层只读旁观拦截与 `/stats` 统计端点。
+- **V2 Phase 1（基础体验与导入导出）**：
+  - 房内点击自己头像通过 `IdentityPopover` 修改昵称与颜色，仅刷 awareness 不断开 WebSocket；
+  - 新增 `src/features/canvas/exportPng.ts`，离屏按全图元包围盒渲染 2x 深色底网格 PNG（任意 Tab 均可导出），删除旧视口截图模块 `snapshot.ts`；
+  - 扩展语言为 `Java / Python / JavaScript / Markdown / 纯文本`，零依赖 `StreamLanguage` 高亮 Markdown，笔记面板与非代码格式关闭 JS 补全与括号自动闭合；
+  - 画板支持移动端双指平移，顶栏移动端新增在线人数角标与成员浮层；
+  - 房间满员（20 人）探测 `/stats` 显示明确提示与重试按钮；
+  - `src/lib/ydoc.ts` 拆分 `codeUndo` / `notesUndo` / `boardUndo` 三组独立撤销栈；画板工具栏新增两步确认清板（单事务可撤）；导出菜单新增 `importRoomJson` 恢复历史 JSON（单事务可撤）。
+- **V2 Phase 2（方向 A 破圈能力）**：
+  - 首页新增 `代码 / 文档 / 白板` 三模式切换，按 `meta.mode` 种对应起点（白板不强塞 Java 骨架），内置零依赖纯 React 安全 `MarkdownPreview`（无 `dangerouslySetInnerHTML`）与宽屏「分屏」右侧预览/画板切换；
+  - 画板新增 `Ctrl+V` 粘贴截图 / 工具栏选图压缩底图（WebP/JPEG ≤ 72 KB，单房最多 3 张，渲染在下层且橡皮拖拽优先擦批注不误删底图）；
+  - 画板新增激光笔（`L` 键，纯走 awareness + 独立顶层 `<canvas>` 60fps 渐隐尾迹，无笔迹停止 rAF、不进文档/撤销栈）；
+  - 点击在线他人头像进入「跟随视角（Follow）」同步 Tab 与画板平移，手动操作或对方离房自动退出；
+  - `SharePopover` 支持「协作链接 / 只读旁观（`?view=1`）」切换，`/r/:id` 重定向保留 query；
+  - 回放页兼容压实快照、三模式与 Markdown 预览、可拖动画板，并在时间轴上方新增 64 格活跃密度热力条。
+
+**已验证**
+- `npm run typecheck` + `npm run build`（含 `exec-shim.cjs`）：0 error，600ms 通过，所有 chunk 均 `< 340 kB`（`index` 325.94 kB / `extensions` 164.76 kB）。
+- `npm run smoke`（`smk234`）：`PASS 房间同步正常`、`PASS 断线重连正常`。
+- 协议层实测（本地 `wrangler dev --port 8787`）：非法房码 HTTP 400、20 人并发封顶、600 KiB 畸形包拦截、45 KB 文档 gzip 压缩率 94.2% 且重启 DO 100% 字节无损还原；`?view=1` 连接在 `/stats` 显示 `readOnlyPeers: 1` 且恶意直发 Yjs update 被服务端拦截未扩散。
+- 多隔离 Edge 浏览器上下文 E2E（4 上下文：桌面讲师 A / 访客 B / 旁观 C `?view=1` / 手机 390×844 M）：
+  - 文档模式建房 + Markdown 实时预览、白板模式建房直达空白画板；
+  - 房内改昵称实时同步不断线；
+  - `/r/:id?view=1` 重定向保留参数、只读旁观界面禁用编辑工具；
+  - 跟随视角（Tab 切换 + 中键画板平移联动 + 手动操作自动退出）；
+  - 贴图压缩同步 + 上层画笔 + 激光笔 + 独立画板撤销 + 两步清板后撤销恢复；
+  - 在文档 Tab 跨区导出完整画板 PNG（实测 `1280×800`，左上角像素 `[11,13,16,255]` 不透明深色底）+ JSON 导出并在新房 `jnp234` 导入恢复；
+  - 手机端人数角标 + 笔记栏输入 JS 关键字无补全弹窗；
+  - 回放页展示 64 格时间轴活跃热力条及文档/预览/底图画板切换；
+  - 20 条 WS 占满 `cap234` 后浏览器显示「房间人数已满」与「重试连接」。
+- 实验后已验证 `.tmp` 清理完毕、8787 端口无残留进程。
+
+**未验证**
+- `onAlarm` 真实的 24 小时闲置压实与 7 天整房回收时钟触发；DO 写盘连续失败 3 次熔断分支；
+- 真机触屏双指平移与真实操作系统剪贴板 `Ctrl+V` 截图粘贴（本轮通过文件上传与桌面中键拖拽完成实测）；
+- 浏览器原生 `showSaveFilePicker` 保存弹窗（无头自动化中强制走标准 `<a download>` 回退链路验证）；
+- `y-partyserver` 内部注册 `window.addEventListener('unload')` 在新版 Edge 控制台打印的 `Permissions policy violation: unload` 提示（属上游库行为，不影响功能）。
 - 计时器完整倒计时归零后的 UI 切换与旧 `replay` key 在线迁移路径。
 - 正式 Cloudflare 线上部署与 GitHub 仓库右侧 About 字段更新（需浏览器在 GitHub 网页手动填写）。

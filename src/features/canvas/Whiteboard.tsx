@@ -1,20 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Circle, Group, Layer, Stage, Text } from 'react-konva'
 import type Konva from 'konva'
 import type * as Y from 'yjs'
 import type { Awareness } from 'y-protocols/awareness'
 import { AWARENESS_THROTTLE_MS, withLocalOrigin } from '@/lib/ydoc'
 import { CanvasToolbar } from './CanvasToolbar'
+import { compressImageBlob } from './imagePaste'
 import { ShapeNode } from './ShapeNode'
-import { registerCanvasSnapshot } from './snapshot'
 import { useCanvasUi } from './store'
-import { isShape, shapeId, type Shape } from './types'
+import { isShape, MAX_CANVAS_IMAGES, orderShapesForRender, shapeId, type Shape } from './types'
 
 type Props = {
   ydoc: Y.Doc
   userId: string
   undoManager: Y.UndoManager
   awareness: Awareness | null
+  readOnly?: boolean
+  pan: { x: number; y: number }
+  onPanChange: (next: { x: number; y: number }, fromUser: boolean) => void
 }
 
 type PeerCursor = {
@@ -25,19 +28,53 @@ type PeerCursor = {
   color: string
 }
 
+type LaserPoint = { x: number; y: number; t: number }
+type LaserTrail = { color: string; points: LaserPoint[] }
+type AwarenessLaser = { id?: number; points?: number[]; color?: string; ts?: number }
+
+const LASER_FADE_MS = 900
+const LASER_MAX_POINTS = 48
+const LASER_COLOR = '#ff4d4f'
+
 const CURSOR: Record<string, string> = {
   pen: 'crosshair',
   rect: 'crosshair',
   arrow: 'crosshair',
   text: 'text',
+  laser: 'crosshair',
   eraser: 'cell',
 }
 
 function readShapes(map: Y.Map<Shape>): Shape[] {
-  return [...map.values()].filter(isShape)
+  return orderShapesForRender([...map.values()].filter(isShape))
 }
 
-export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
+/** 独立缓存静态图元层：平移、实时草稿、激光笔和远端光标变化时不重 diff 整个图元列表 */
+const ShapesLayer = memo(function ShapesLayer({
+  shapes,
+  listening,
+}: {
+  shapes: Shape[]
+  listening: boolean
+}) {
+  return (
+    <Layer listening={listening}>
+      {shapes.map((shape) => (
+        <ShapeNode key={shape.id} shape={shape} />
+      ))}
+    </Layer>
+  )
+})
+
+export function Whiteboard({
+  ydoc,
+  userId,
+  undoManager,
+  awareness,
+  readOnly = false,
+  pan,
+  onPanChange,
+}: Props) {
   const map = useMemo(() => ydoc.getMap<Shape>('shapes'), [ydoc])
   const tool = useCanvasUi((state) => state.tool)
   const color = useCanvasUi((state) => state.color)
@@ -46,6 +83,7 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
 
   const wrapRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<Konva.Stage>(null)
+  const laserCanvasRef = useRef<HTMLCanvasElement>(null)
   const startRef = useRef<{ x: number; y: number } | null>(null)
   const pointsRef = useRef<number[]>([])
   const textInputRef = useRef<HTMLInputElement>(null)
@@ -55,11 +93,33 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
   const [draft, setDraft] = useState<Shape | null>(null)
   const [textDraft, setTextDraft] = useState<{ x: number; y: number; value: string } | null>(null)
   const [peerCursors, setPeerCursors] = useState<PeerCursor[]>([])
-  const [pan, setPan] = useState({ x: 0, y: 0 })
   const [spaceHeld, setSpaceHeld] = useState(false)
   const [panning, setPanning] = useState(false)
+  const [toast, setToast] = useState('')
+
+  const panRef = useRef(pan)
+  panRef.current = pan
+  const sizeRef = useRef(size)
+  sizeRef.current = size
+
   const panDragRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
+  const touchPointsRef = useRef<Map<number, { x: number; y: number }>>(new Map())
+  const pinchMidRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
+
   const lastSentRef = useRef(0)
+  const lastLaserSentRef = useRef(0)
+  const laserActiveRef = useRef(false)
+  const laserStrokeIdRef = useRef(0)
+  const laserTrailsRef = useRef<Map<number, LaserTrail>>(new Map())
+  const remoteLaserStampRef = useRef<Map<number, number>>(new Map())
+  const laserRafRef = useRef<number | null>(null)
+
+  const imageCount = useMemo(() => shapes.filter((s) => s.type === 'image').length, [shapes])
+
+  const flashToast = useCallback((msg: string) => {
+    setToast(msg)
+    window.setTimeout(() => setToast((prev) => (prev === msg ? '' : prev)), 2200)
+  }, [])
 
   // 共享图元跟着 Y.Map 走，不另存一份
   useEffect(() => {
@@ -69,30 +129,164 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
     return () => map.unobserve(sync)
   }, [map])
 
-  // 别人的光标：走 awareness，不进文档；本地 50ms 节流
+  // 启动激光笔 60fps 渐隐渲染循环（无拖尾点时自动休眠，零空转 CPU）
+  const scheduleLaserRender = useCallback(() => {
+    if (laserRafRef.current !== null) return
+    const draw = (now: number) => {
+      laserRafRef.current = null
+      const canvas = laserCanvasRef.current
+      if (!canvas) return
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+
+      const dpr = window.devicePixelRatio || 1
+      const w = sizeRef.current.w
+      const h = sizeRef.current.h
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr)
+        canvas.height = Math.round(h * dpr)
+      }
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+
+      const curPan = panRef.current
+      ctx.setTransform(dpr, 0, 0, dpr, curPan.x * dpr, curPan.y * dpr)
+
+      let anyActive = false
+      laserTrailsRef.current.forEach((trail, key) => {
+        const fresh = trail.points.filter((pt) => now - pt.t < LASER_FADE_MS)
+        if (fresh.length === 0) {
+          laserTrailsRef.current.delete(key)
+          return
+        }
+        trail.points = fresh
+        anyActive = true
+
+        if (fresh.length === 1) {
+          const p = fresh[0]!
+          const life = Math.max(0, 1 - (now - p.t) / LASER_FADE_MS)
+          ctx.save()
+          ctx.globalAlpha = life
+          ctx.fillStyle = trail.color
+          ctx.shadowColor = trail.color
+          ctx.shadowBlur = 10
+          ctx.beginPath()
+          ctx.arc(p.x, p.y, 4 * life, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.restore()
+          return
+        }
+
+        ctx.save()
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        ctx.shadowColor = trail.color
+        ctx.shadowBlur = 10
+
+        for (let i = 1; i < fresh.length; i++) {
+          const a = fresh[i - 1]!
+          const b = fresh[i]!
+          const life = Math.max(0, 1 - (now - b.t) / LASER_FADE_MS)
+          if (life <= 0) continue
+
+          // 外层红色激光光晕
+          ctx.globalAlpha = life * 0.85
+          ctx.strokeStyle = trail.color
+          ctx.lineWidth = Math.max(1, 6 * life)
+          ctx.beginPath()
+          ctx.moveTo(a.x, a.y)
+          ctx.lineTo(b.x, b.y)
+          ctx.stroke()
+
+          // 内层亮白高光芯
+          ctx.globalAlpha = life * 0.95
+          ctx.strokeStyle = '#ffffff'
+          ctx.lineWidth = Math.max(0.5, 2 * life)
+          ctx.beginPath()
+          ctx.moveTo(a.x, a.y)
+          ctx.lineTo(b.x, b.y)
+          ctx.stroke()
+        }
+        ctx.restore()
+      })
+
+      if (anyActive) {
+        laserRafRef.current = window.requestAnimationFrame(draw)
+      }
+    }
+    laserRafRef.current = window.requestAnimationFrame(draw)
+  }, [])
+
+  // 平移变化时若有激活中的激光尾迹，立即重绘对齐坐标
+  useEffect(() => {
+    if (laserTrailsRef.current.size > 0) scheduleLaserRender()
+  }, [pan.x, pan.y, size.w, size.h, scheduleLaserRender])
+
+  useEffect(() => {
+    return () => {
+      if (laserRafRef.current !== null) {
+        window.cancelAnimationFrame(laserRafRef.current)
+        laserRafRef.current = null
+      }
+    }
+  }, [])
+
+  // 别人的光标 + 激光笔：走 awareness，不进文档；本地 50ms 节流
   useEffect(() => {
     if (!awareness) return
     const sync = () => {
       const next: PeerCursor[] = []
+      const now = performance.now()
+      let laserUpdated = false
+
       awareness.getStates().forEach((state, clientId) => {
         if (clientId === awareness.clientID) return
         const board = state.board as { x?: number; y?: number } | undefined
-        if (!board || typeof board.x !== 'number' || typeof board.y !== 'number') return
-        const user = state.user as { name?: string; color?: string } | undefined
-        next.push({
-          id: clientId,
-          x: board.x,
-          y: board.y,
-          name: user?.name ?? '对方',
-          color: user?.color ?? '#6ea8fe',
-        })
+        if (board && typeof board.x === 'number' && typeof board.y === 'number') {
+          const user = state.user as { name?: string; color?: string } | undefined
+          next.push({
+            id: clientId,
+            x: board.x,
+            y: board.y,
+            name: user?.name ?? '对方',
+            color: user?.color ?? '#6ea8fe',
+          })
+        }
+
+        const laser = state.laser as AwarenessLaser | null | undefined
+        if (laser && Array.isArray(laser.points) && laser.points.length >= 2 && typeof laser.ts === 'number') {
+          const prevTs = remoteLaserStampRef.current.get(clientId) ?? 0
+          if (laser.ts > prevTs) {
+            remoteLaserStampRef.current.set(clientId, laser.ts)
+            const pts: LaserPoint[] = []
+            const count = Math.floor(laser.points.length / 2)
+            // 按点在批次内的先后分布轻微时间梯度，让远端尾迹也自然收尖渐隐
+            for (let i = 0; i < count; i++) {
+              const x = laser.points[i * 2]
+              const y = laser.points[i * 2 + 1]
+              if (typeof x !== 'number' || typeof y !== 'number') continue
+              const ageOffset = (count - 1 - i) * 14
+              pts.push({ x, y, t: now - ageOffset })
+            }
+            if (pts.length > 0) {
+              laserTrailsRef.current.set(clientId, {
+                color: typeof laser.color === 'string' ? laser.color : LASER_COLOR,
+                points: pts,
+              })
+              laserUpdated = true
+            }
+          }
+        }
       })
+
       setPeerCursors(next)
+      if (laserUpdated) scheduleLaserRender()
     }
     awareness.on('change', sync)
     sync()
     return () => awareness.off('change', sync)
-  }, [awareness])
+  }, [awareness, scheduleLaserRender])
 
   function publishPointer(pos: { x: number; y: number } | null) {
     if (!awareness) return
@@ -100,6 +294,28 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
     if (now - lastSentRef.current < AWARENESS_THROTTLE_MS) return
     lastSentRef.current = now
     awareness.setLocalStateField('board', pos)
+  }
+
+  function publishLaser(points: LaserPoint[] | null) {
+    if (!awareness) return
+    if (points === null) {
+      awareness.setLocalStateField('laser', null)
+      return
+    }
+    const now = Date.now()
+    if (now - lastLaserSentRef.current < AWARENESS_THROTTLE_MS) return
+    lastLaserSentRef.current = now
+    const flat: number[] = []
+    const slice = points.slice(-36)
+    for (const p of slice) {
+      flat.push(Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10)
+    }
+    awareness.setLocalStateField('laser', {
+      id: laserStrokeIdRef.current,
+      points: flat,
+      color: LASER_COLOR,
+      ts: now,
+    })
   }
 
   // 画布尺寸跟容器走
@@ -114,8 +330,71 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
     return () => observer.disconnect()
   }, [])
 
-  // 快捷键：B/R/A/T/E；Ctrl/⌘+Z 撤销、Ctrl/⌘+Shift+Z 重做（只撤自己的）
+  // 贴入图片：支持粘贴截图和工具栏选图，客户端压缩后居中写入 Y.Map
+  const insertImageBlob = useCallback(
+    async (blob: Blob) => {
+      if (readOnly) return
+      const curImages = [...map.values()].filter((s) => isShape(s) && s.type === 'image').length
+      if (curImages >= MAX_CANVAS_IMAGES) {
+        flashToast(`画板最多贴 ${MAX_CANVAS_IMAGES} 张图，用橡皮点旧图可删除`)
+        return
+      }
+      try {
+        const { src, w, h } = await compressImageBlob(blob)
+        const curPan = panRef.current
+        const curSize = sizeRef.current
+        const offset = curImages * 24
+        const x = Math.round(-curPan.x + Math.max(24, (curSize.w - w) / 2) + offset)
+        const y = Math.round(-curPan.y + Math.max(60, (curSize.h - h) / 2) + offset)
+        const id = shapeId()
+        withLocalOrigin(ydoc, () => {
+          map.set(id, {
+            id,
+            type: 'image',
+            x,
+            y,
+            w,
+            h,
+            src,
+            color: '#ffffff',
+            width: 0,
+            userId,
+          })
+        })
+        flashToast('已贴图，可直接在图上圈画')
+      } catch (err: unknown) {
+        flashToast(err instanceof Error ? err.message : '贴图失败')
+      }
+    },
+    [readOnly, map, ydoc, userId, flashToast],
+  )
+
+  // 全局监听 Ctrl/⌘+V 粘贴截图到画板（只拦包含图片文件的粘贴，不干扰文本粘贴）
   useEffect(() => {
+    if (readOnly) return
+    const onPaste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return
+      const items = event.clipboardData?.items
+      if (!items) return
+      for (const item of items) {
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile()
+          if (file) {
+            event.preventDefault()
+            void insertImageBlob(file)
+            return
+          }
+        }
+      }
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [readOnly, insertImageBlob])
+
+  // 快捷键：B/R/A/T/L/E；Ctrl/⌘+Z 撤销画板、Ctrl/⌘+Shift+Z 重做画板（只撤自己的）
+  useEffect(() => {
+    if (readOnly) return
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       if (target?.isContentEditable || target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return
@@ -127,7 +406,14 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
         return
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return
-      const found = ({ b: 'pen', r: 'rect', a: 'arrow', t: 'text', e: 'eraser' } as const)[key as 'b']
+      const found = ({
+        b: 'pen',
+        r: 'rect',
+        a: 'arrow',
+        t: 'text',
+        l: 'laser',
+        e: 'eraser',
+      } as const)[key as 'b']
       if (found) {
         setTool(found)
         event.preventDefault()
@@ -135,7 +421,7 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [setTool, undoManager])
+  }, [readOnly, setTool, undoManager])
 
   // 空格是平移修饰键；输入框/可编辑区里不拦截，保证能正常打空格
   useEffect(() => {
@@ -165,15 +451,6 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
     }
   }, [])
 
-  // 导出 PNG 用
-  useEffect(() => {
-    return registerCanvasSnapshot(() => {
-      const stage = stageRef.current
-      if (!stage || size.w === 0) return null
-      return stage.toDataURL({ pixelRatio: 2 })
-    })
-  }, [size.w])
-
   useEffect(() => {
     if (!textDraft) return
     const id = window.requestAnimationFrame(() => textInputRef.current?.focus())
@@ -183,11 +460,11 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
   useEffect(() => {
     return () => {
       awareness?.setLocalStateField('board', null)
+      awareness?.setLocalStateField('laser', null)
     }
   }, [awareness])
 
   function pointer(): { x: number; y: number } | null {
-    // 平移后必须用相对坐标：绘制/文字/远端光标都存画板本地坐标
     return stageRef.current?.getRelativePointerPosition() ?? null
   }
 
@@ -197,44 +474,122 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
     })
   }
 
-  function eraseAt() {
+  function clearBoard() {
+    if (readOnly || map.size === 0) return
+    withLocalOrigin(ydoc, () => {
+      for (const key of [...map.keys()]) map.delete(key)
+    })
+    flashToast('已清空画板（Ctrl+Z 可恢复）')
+  }
+
+  /**
+   * 橡皮智能命中：
+   * - 优先删除最顶层的非底图图元（笔迹/矩形/箭头/文字），擦批注绝不会误删底图；
+   * - 仅在明确点击（pointerdown，allowImage=true）且该处无上层图元时，才删除底图。
+   */
+  function eraseAt(allowImage: boolean) {
     const stage = stageRef.current
-    // getIntersection 吃的是舞台屏幕坐标，不能换成 getRelativePointerPosition
     const screen = stage?.getPointerPosition()
     if (!stage || !screen) return
-    const node = stage.getIntersection(screen)
-    const id = node?.id()
-    if (!id || !map.has(id)) return
-    withLocalOrigin(ydoc, () => {
-      map.delete(id)
-    })
+    const nodes = stage.getAllIntersections(screen)
+    let fallbackImageId: string | null = null
+
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const id = nodes[i]?.id()
+      if (!id) continue
+      const shape = map.get(id)
+      if (!shape) continue
+      if (shape.type !== 'image') {
+        withLocalOrigin(ydoc, () => {
+          map.delete(id)
+        })
+        return
+      }
+      if (!fallbackImageId) fallbackImageId = id
+    }
+
+    if (allowImage && fallbackImageId) {
+      const targetId = fallbackImageId
+      withLocalOrigin(ydoc, () => {
+        map.delete(targetId)
+      })
+    }
+  }
+
+  function pushLocalLaserPoint(pos: { x: number; y: number }) {
+    const selfId = awareness?.clientID ?? -1
+    const now = performance.now()
+    const existing = laserTrailsRef.current.get(selfId)
+    const fresh = (existing?.points ?? []).filter((pt) => now - pt.t < LASER_FADE_MS)
+    const last = fresh[fresh.length - 1]
+    if (last && Math.hypot(pos.x - last.x, pos.y - last.y) < 1.5) return
+    fresh.push({ x: pos.x, y: pos.y, t: now })
+    if (fresh.length > LASER_MAX_POINTS) fresh.splice(0, fresh.length - LASER_MAX_POINTS)
+    laserTrailsRef.current.set(selfId, { color: LASER_COLOR, points: fresh })
+    scheduleLaserRender()
+    publishLaser(fresh)
   }
 
   function handlePointerDown(event: Konva.KonvaEventObject<PointerEvent>) {
-    const button = event.evt.button
-    // 中键或空格+左键 = 平移，不进入绘制
-    if (button === 1 || (button === 0 && spaceHeld)) {
-      event.evt.preventDefault()
+    const evt = event.evt
+
+    // 手机双指平移：记录触点，两指同时按下立即取消草稿并进入平移
+    if (evt.pointerType === 'touch') {
+      touchPointsRef.current.set(evt.pointerId, { x: evt.clientX, y: evt.clientY })
+      if (touchPointsRef.current.size === 2) {
+        startRef.current = null
+        pointsRef.current = []
+        laserActiveRef.current = false
+        setDraft(null)
+        const pts = [...touchPointsRef.current.values()]
+        pinchMidRef.current = {
+          x: (pts[0]!.x + pts[1]!.x) / 2,
+          y: (pts[0]!.y + pts[1]!.y) / 2,
+          panX: pan.x,
+          panY: pan.y,
+        }
+        setPanning(true)
+        return
+      }
+    }
+
+    const button = evt.button
+    // 中键、空格+左键，或只读模式下的左键拖动 = 平移
+    if (button === 1 || (button === 0 && (spaceHeld || readOnly))) {
+      evt.preventDefault()
       panDragRef.current = {
-        x: event.evt.clientX,
-        y: event.evt.clientY,
+        x: evt.clientX,
+        y: evt.clientY,
         panX: pan.x,
         panY: pan.y,
       }
       setPanning(true)
       return
     }
-    if (button !== 0) return
+    if (readOnly || button !== 0) return
     const pos = pointer()
     if (!pos) return
 
+    if (tool === 'laser') {
+      laserActiveRef.current = true
+      laserStrokeIdRef.current += 1
+      const selfId = awareness?.clientID ?? -1
+      laserTrailsRef.current.set(selfId, {
+        color: LASER_COLOR,
+        points: [{ x: pos.x, y: pos.y, t: performance.now() }],
+      })
+      scheduleLaserRender()
+      publishLaser([{ x: pos.x, y: pos.y, t: performance.now() }])
+      return
+    }
+
     if (tool === 'eraser') {
-      eraseAt()
+      eraseAt(true)
       return
     }
 
     if (tool === 'text') {
-      event.evt.preventDefault()
+      evt.preventDefault()
       setTextDraft({ x: pos.x, y: pos.y, value: '' })
       return
     }
@@ -258,9 +613,23 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
   }
 
   function handlePointerMove(event: Konva.KonvaEventObject<PointerEvent>) {
+    const evt = event.evt
+
+    if (evt.pointerType === 'touch' && touchPointsRef.current.has(evt.pointerId)) {
+      touchPointsRef.current.set(evt.pointerId, { x: evt.clientX, y: evt.clientY })
+      const pinch = pinchMidRef.current
+      if (touchPointsRef.current.size === 2 && pinch) {
+        const pts = [...touchPointsRef.current.values()]
+        const mx = (pts[0]!.x + pts[1]!.x) / 2
+        const my = (pts[0]!.y + pts[1]!.y) / 2
+        onPanChange({ x: Math.round(pinch.panX + mx - pinch.x), y: Math.round(pinch.panY + my - pinch.y) }, true)
+        return
+      }
+    }
+
     const drag = panDragRef.current
     if (drag) {
-      setPan({ x: drag.panX + event.evt.clientX - drag.x, y: drag.panY + event.evt.clientY - drag.y })
+      onPanChange({ x: Math.round(drag.panX + evt.clientX - drag.x), y: Math.round(drag.panY + evt.clientY - drag.y) }, true)
       return
     }
 
@@ -268,8 +637,15 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
     if (!pos) return
     publishPointer(pos)
 
+    if (readOnly) return
+
+    if (tool === 'laser') {
+      if (laserActiveRef.current) pushLocalLaserPoint(pos)
+      return
+    }
+
     if (tool === 'eraser') {
-      if (event.evt.buttons === 1 || event.evt.pointerType === 'touch') eraseAt()
+      if (evt.buttons === 1 || evt.pointerType === 'touch') eraseAt(false)
       return
     }
 
@@ -296,12 +672,28 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
     }
   }
 
-  function handlePointerUp() {
+  function handlePointerUp(event?: Konva.KonvaEventObject<PointerEvent>) {
+    if (event?.evt.pointerType === 'touch') {
+      touchPointsRef.current.delete(event.evt.pointerId)
+      if (touchPointsRef.current.size < 2 && pinchMidRef.current) {
+        pinchMidRef.current = null
+        setPanning(false)
+        return
+      }
+    }
+
     if (panDragRef.current) {
       panDragRef.current = null
       setPanning(false)
       return
     }
+
+    if (laserActiveRef.current) {
+      laserActiveRef.current = false
+      publishLaser(null)
+      return
+    }
+
     const shape = draft
     startRef.current = null
     pointsRef.current = []
@@ -329,8 +721,9 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
   }
 
   function handlePointerLeave() {
-    // 远端光标只在离开画板和卸载时清空，抬笔不清
     if (awareness) awareness.setLocalStateField('board', null)
+    touchPointsRef.current.clear()
+    pinchMidRef.current = null
     if (panDragRef.current) {
       panDragRef.current = null
       setPanning(false)
@@ -362,7 +755,7 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
       ref={wrapRef}
       className="grid-bg relative h-full w-full overflow-hidden bg-ink"
       style={{
-        cursor: panning ? 'grabbing' : spaceHeld ? 'grab' : CURSOR[tool] ?? 'default',
+        cursor: panning ? 'grabbing' : spaceHeld || readOnly ? 'grab' : CURSOR[tool] ?? 'default',
         touchAction: 'none',
         backgroundPosition: `${pan.x}px ${pan.y}px`,
       }}
@@ -374,15 +767,15 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
         x={pan.x}
         y={pan.y}
         onMouseDown={(event) => {
-          // 中键在 Chrome 会触发自动滚动，mousedown 阶段拦掉
           if (event.evt.button === 1) event.evt.preventDefault()
         }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onPointerLeave={handlePointerLeave}
       >
-        <Layer listening={tool === 'eraser'}>{shapes.map((shape) => <ShapeNode key={shape.id} shape={shape} />)}</Layer>
+        <ShapesLayer shapes={shapes} listening={!readOnly && tool === 'eraser'} />
         <Layer listening={false}>
           {preview && <ShapeNode shape={preview} />}
           {peerCursors.map((cursor) => (
@@ -394,12 +787,25 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
         </Layer>
       </Stage>
 
-      <CanvasToolbar />
+      {/* 激光笔专用顶层画布：零持久化、60fps 尾迹渐隐、无笔迹时停止 rAF */}
+      <canvas
+        ref={laserCanvasRef}
+        className="pointer-events-none absolute inset-0 h-full w-full"
+      />
+
+      {!readOnly && (
+        <CanvasToolbar
+          hasShapes={shapes.length > 0}
+          imageCount={imageCount}
+          onUploadImage={(file) => void insertImageBlob(file)}
+          onClearBoard={clearBoard}
+        />
+      )}
 
       {(pan.x !== 0 || pan.y !== 0) && (
         <button
           type="button"
-          onClick={() => setPan({ x: 0, y: 0 })}
+          onClick={() => onPanChange({ x: 0, y: 0 }, true)}
           className="absolute bottom-3 right-3 z-10 rounded-lg border border-line bg-panel/90 px-2 py-1 text-[11px] text-fg-dim backdrop-blur transition-colors hover:text-fg"
           title="重置画板平移"
         >
@@ -407,7 +813,13 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
         </button>
       )}
 
-      {textDraft && (
+      {toast && (
+        <div className="pointer-events-none absolute bottom-12 left-1/2 z-20 -translate-x-1/2 rounded-lg border border-line bg-panel/95 px-3 py-1.5 text-xs text-fg-dim shadow-xl backdrop-blur">
+          {toast}
+        </div>
+      )}
+
+      {textDraft && !readOnly && (
         <input
           ref={textInputRef}
           value={textDraft.value}
@@ -415,7 +827,6 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
               event.preventDefault()
-              // 输入法组字中的回车是选字，不是提交；keyCode 229 兜底 Safari
               if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
               commitText()
             }
@@ -430,7 +841,7 @@ export function Whiteboard({ ydoc, userId, undoManager, awareness }: Props) {
 
       {shapes.length === 0 && !draft && (
         <p className="pointer-events-none absolute inset-x-0 bottom-6 text-center text-xs text-fg-faint">
-          选个工具，在空白处画一笔
+          {readOnly ? '等待对方绘制，可拖动画板查看' : '画一笔，或 Ctrl+V 直接粘贴截图批注'}
         </p>
       )}
     </div>

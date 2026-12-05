@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { ArrowLeft, Pause, Play } from 'lucide-react'
 import { isValidRoomCode } from '@/lib/roomCode'
+import { MarkdownPreview } from '@/features/editor/MarkdownPreview'
 import { fetchReplayLog, formatClock, type ReplayLog } from '@/features/replay/api'
-import { ReplayPlayer } from '@/features/replay/frameAt'
+import { buildActivityBuckets, ReplayPlayer } from '@/features/replay/frameAt'
 import { ReplayCanvas } from '@/features/replay/ReplayCanvas'
 import { ReplayCode } from '@/features/replay/ReplayCode'
 
@@ -11,33 +12,40 @@ const SPEEDS = [1, 2, 4] as const
 /** 时间轴按 100ms 量化：回放时没必要每条 update 都重算一遍文档 */
 const TICK = 100
 
+type ReplayTab = 'code' | 'preview' | 'board' | 'notes'
+
 export default function Replay() {
   const { id = '' } = useParams()
   const valid = isValidRoomCode(id)
 
   const [log, setLog] = useState<ReplayLog | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
   const [at, setAt] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1)
-  const [tab, setTab] = useState<'code' | 'board' | 'notes'>('code')
+  const [tab, setTab] = useState<ReplayTab>('code')
+  const tabInitRef = useRef(false)
 
   useEffect(() => {
     if (!valid) return
-    let alive = true
-    fetchReplayLog(id)
+    const controller = new AbortController()
+    setError(null)
+    tabInitRef.current = false
+    fetchReplayLog(id, controller.signal)
       .then((data) => {
-        if (!alive) return
+        if (controller.signal.aborted) return
         setLog(data)
         setAt(data.duration)
       })
       .catch((err: unknown) => {
-        if (alive) setError(err instanceof Error ? err.message : '读取回放失败')
+        if (controller.signal.aborted) return
+        setError(err instanceof Error ? err.message : '读取回放失败')
       })
     return () => {
-      alive = false
+      controller.abort()
     }
-  }, [id, valid])
+  }, [id, valid, reloadKey])
 
   const duration = log?.duration ?? 0
   // 时间轴按 100ms 量化，避免播放时每帧都重算文档；
@@ -75,8 +83,16 @@ export default function Replay() {
   // 播放器缓存解码结果和当前 doc：顺序播放只 apply 增量，往回 seek 才从关键帧重建
   const player = useMemo(() => (log ? new ReplayPlayer(log) : null), [log])
   const frame = useMemo(() => (player ? player.frameAt(appliedAt) : null), [player, appliedAt])
+  const buckets = useMemo(() => (log ? buildActivityBuckets(log, 64) : []), [log])
 
   useEffect(() => () => player?.destroy(), [player])
+
+  // 首次拿到终帧后按房间模式选默认 Tab（白板房默认落到画板）
+  useEffect(() => {
+    if (!frame || tabInitRef.current) return
+    tabInitRef.current = true
+    if (frame.mode === 'board') setTab('board')
+  }, [frame])
 
   const toggle = useCallback(() => {
     if (!log || duration === 0) return
@@ -128,7 +144,18 @@ export default function Replay() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [toggle, seek])
 
-  const empty = !valid || error !== null || (log !== null && log.log.length === 0)
+  const empty =
+    !valid ||
+    error !== null ||
+    (log !== null && log.log.length === 0 && log.snaps.length === 0)
+  const isDocLike = frame?.mode === 'doc' || frame?.lang === 'markdown'
+  const replayTabs: Array<{ key: ReplayTab; label: string }> = [
+    { key: 'code', label: isDocLike ? '文档' : '代码' },
+    ...(isDocLike ? [{ key: 'preview' as const, label: '预览' }] : []),
+    { key: 'board', label: '画板' },
+    { key: 'notes', label: '笔记' },
+  ]
+  const progressRatio = duration > 0 ? Math.min(1, Math.max(0, at / duration)) : 0
 
   return (
     <main className="flex h-dvh flex-col overflow-hidden bg-ink">
@@ -147,7 +174,7 @@ export default function Replay() {
 
         {!empty && (
           <div className="ml-auto flex items-center gap-1">
-            {(['code', 'board', 'notes'] as const).map((key) => (
+            {replayTabs.map(({ key, label }) => (
               <button
                 key={key}
                 type="button"
@@ -156,7 +183,7 @@ export default function Replay() {
                   tab === key ? 'bg-panel-2 text-fg' : 'text-fg-dim hover:text-fg'
                 }`}
               >
-                {key === 'code' ? '代码' : key === 'board' ? '画板' : '笔记'}
+                {label}
               </button>
             ))}
           </div>
@@ -164,14 +191,26 @@ export default function Replay() {
       </header>
 
       {empty ? (
-        <div className="grid min-h-0 flex-1 place-items-center">
-          <span className="font-mono text-xs text-fg-faint">
-            {!valid ? '房间码不对' : (error ?? '暂无记录')}
-          </span>
+        <div className="grid min-h-0 flex-1 place-items-center px-6">
+          <div className="text-center">
+            <p className="font-mono text-xs text-fg-faint">
+              {!valid ? '房间码不对' : (error ?? '暂无记录')}
+            </p>
+            {valid && error && (
+              <button
+                type="button"
+                onClick={() => setReloadKey((k) => k + 1)}
+                className="mt-4 rounded-lg border border-line px-3 py-1.5 text-xs text-fg-dim hover:text-fg"
+              >
+                重试
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-hidden">
           {tab === 'code' && frame && <ReplayCode text={frame.code} lang={frame.lang} />}
+          {tab === 'preview' && frame && <MarkdownPreview text={frame.code} />}
           {tab === 'board' && frame && <ReplayCanvas shapes={frame.shapes} />}
           {tab === 'notes' && frame && (
             <div className="h-full overflow-auto px-4 py-3">
@@ -189,32 +228,60 @@ export default function Replay() {
             type="button"
             onClick={toggle}
             disabled={empty || duration === 0}
-            className="grid h-8 w-8 place-items-center rounded-lg bg-panel-2 text-fg-dim hover:text-fg disabled:opacity-50"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-panel-2 text-fg-dim hover:text-fg disabled:opacity-50"
           >
             {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 translate-x-px" />}
             <span className="sr-only">{playing ? '暂停' : '播放'}</span>
           </button>
 
-          <input
-            type="range"
-            min={0}
-            max={Math.max(duration, 1)}
-            step={TICK}
-            value={Math.min(at, duration)}
-            disabled={empty || duration === 0}
-            onChange={(event) => {
-              setPlaying(false)
-              setAt(Number(event.target.value))
-            }}
-            className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-line accent-(--color-accent) disabled:opacity-50"
-            aria-label="时间轴"
-          />
+          <div className="relative flex min-w-0 flex-1 flex-col justify-center">
+            {/* 活跃密度热力条：快速看出哪些时间点在密集输入、贴图或画图 */}
+            {buckets.length > 0 && duration > 0 && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none mb-1 flex h-3 items-end gap-[2px]"
+              >
+                {buckets.map((intensity, index) => {
+                  const passed = (index + 0.5) / buckets.length <= progressRatio
+                  const heightPct = intensity > 0 ? Math.max(18, Math.round(intensity * 100)) : 8
+                  return (
+                    <span
+                      key={index}
+                      className={`flex-1 rounded-t-[1px] transition-colors ${
+                        intensity === 0
+                          ? 'bg-line/40'
+                          : passed
+                            ? 'bg-accent/80'
+                            : 'bg-fg-faint/45'
+                      }`}
+                      style={{ height: `${heightPct}%` }}
+                    />
+                  )
+                })}
+              </div>
+            )}
 
-          <span className="font-mono text-[11px] tabular-nums text-fg-faint">
+            <input
+              type="range"
+              min={0}
+              max={Math.max(duration, 1)}
+              step={TICK}
+              value={Math.min(at, duration)}
+              disabled={empty || duration === 0}
+              onChange={(event) => {
+                setPlaying(false)
+                setAt(Number(event.target.value))
+              }}
+              className="h-1 w-full cursor-pointer appearance-none rounded-full bg-line accent-(--color-accent) disabled:opacity-50"
+              aria-label="时间轴"
+            />
+          </div>
+
+          <span className="shrink-0 font-mono text-[11px] tabular-nums text-fg-faint">
             {formatClock(at)} / {formatClock(duration)}
           </span>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             {SPEEDS.map((value) => (
               <button
                 key={value}
