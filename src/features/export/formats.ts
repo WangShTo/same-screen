@@ -96,10 +96,11 @@ export const EXPORT_FORMATS: ExportFormat[] = [
     build: ({ doc, roomId, lang }) => {
       const meta = Object.fromEntries(doc.getMap<unknown>('meta').entries())
       const shapes = [...doc.getMap<unknown>('shapes').entries()]
+      const codeShapes = [...doc.getMap<unknown>('codeShapes').entries()]
       return JSON.stringify(
         {
           app: 'same-screen',
-          version: 2,
+          version: 3,
           room: roomId,
           exportedAt: new Date().toISOString(),
           mode: modeFrom(meta.mode),
@@ -108,6 +109,7 @@ export const EXPORT_FORMATS: ExportFormat[] = [
           code: doc.getText('code').toString(),
           meta,
           shapes: shapes.map(([id, shape]) => ({ id, ...(shape as Record<string, unknown>) })),
+          codeShapes: codeShapes.map(([id, shape]) => ({ id, ...(shape as Record<string, unknown>) })),
         },
         null,
         2,

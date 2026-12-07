@@ -1,21 +1,36 @@
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView, lineNumbers } from '@codemirror/view'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Layer, Stage } from 'react-konva'
+import { ShapeNode } from '@/features/canvas/ShapeNode'
+import type { Shape } from '@/features/canvas/types'
 import { cachedLanguageExtension, loadLanguageExtension } from '@/features/editor/extensions'
 import type { Lang } from '@/features/editor/languages'
 import { sameScreenSyntax, sameScreenTheme } from '@/features/editor/theme'
 
-type Props = { text: string; lang: Lang }
+type Props = { text: string; lang: Lang; shapes?: Shape[] }
 
 /**
- * 回放里的只读代码。
- * 不复用 CodeEditor：那个绑着 Y.Text + yCollab，回放需要的是"给一段文本就画"，
- * 但主题、语法高亮、行号是同一套，看起来和房间里一致。
+ * 回放里的只读代码（复用房间主题、语法高亮与代码批注透明画笔层）。
  */
-export function ReplayCode({ text, lang }: Props) {
+export function ReplayCode({ text, lang, shapes = [] }: Props) {
+  const wrapRef = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
   const languageCompartment = useRef(new Compartment())
+  const [size, setSize] = useState({ w: 0, h: 0 })
+  const [scroll, setScroll] = useState({ left: 0, top: 0 })
+
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      if (rect) setSize({ w: Math.round(rect.width), h: Math.round(rect.height) })
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     if (!host.current) return
@@ -33,7 +48,13 @@ export function ReplayCode({ text, lang }: Props) {
     })
     const instance = new EditorView({ state, parent: host.current })
     view.current = instance
+
+    const scroller = instance.scrollDOM
+    const onScroll = () => setScroll({ left: scroller.scrollLeft, top: scroller.scrollTop })
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+
     return () => {
+      scroller.removeEventListener('scroll', onScroll)
       instance.destroy()
       view.current = null
     }
@@ -62,5 +83,20 @@ export function ReplayCode({ text, lang }: Props) {
     instance.dispatch({ changes: { from: 0, to: current.length, insert: text } })
   }, [text])
 
-  return <div ref={host} className="h-full w-full overflow-hidden" />
+  return (
+    <div ref={wrapRef} className="relative h-full w-full overflow-hidden">
+      <div ref={host} className="h-full w-full overflow-hidden" />
+      {shapes.length > 0 && size.w > 0 && size.h > 0 && (
+        <div className="pointer-events-none absolute inset-0 overflow-hidden">
+          <Stage width={size.w} height={size.h} x={-scroll.left} y={-scroll.top} listening={false}>
+            <Layer listening={false}>
+              {shapes.map((shape) => (
+                <ShapeNode key={shape.id} shape={shape} />
+              ))}
+            </Layer>
+          </Stage>
+        </div>
+      )}
+    </div>
+  )
 }

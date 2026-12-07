@@ -361,5 +361,30 @@
 - 正式 Cloudflare 账号公网部署与自定义域名访问；
 - 真机触屏双指平移手感与操作系统级 `Ctrl+V` 剪贴板图片粘贴；
 - DO `onAlarm` 24h 压实与 7d 回收真实时钟触发。
+
+## 画板下拉菜单、类 Office 图片编辑与代码区画笔融合 · 2026-12-07
+
+**做了什么**
+- **去除初始示例代码**：`useSeedStarter.ts` 新建房间仅写入 `meta.mode`/`meta.lang`/`meta.seeded`，不再向主编辑区塞入模板代码，进入即为干净空白。
+- **代码导入**：新增 `src/features/editor/importCode.ts`；代码/文档区顶栏新增「导入代码」按钮并支持拖放本地代码/Markdown/文本文件，按后缀自动切换语言，单事务写入且支持 `Ctrl+Z` 一键撤回。
+- **代码区画笔批注融合**：新增 `src/features/canvas/CodeInkOverlay.tsx`（独立 `Y.Map('codeShapes')` + 独立 `codeInkUndo`），在代码/文档界面点击「画笔批注」即可直接用画笔、箭头、框选、激光笔、橡皮圈画代码；笔迹随 CodeMirror 滚动锚定对应代码行，批注时滚轮可穿透滚动底层代码，支持暂时隐藏/显示批注，并在 `ReplayCode.tsx` 与 JSON 导出/导入中完整复现。
+- **画板下拉菜单与类 Office 图片操控**：
+  - `types.ts` / `ShapeNode.tsx` / `exportPng.ts` 扩展为 8 种几何图形（矩形、圆角矩形、椭圆/圆、菱形、三角形、直线、箭头、双向箭头）与 4 种图片裁剪形状（直角、圆角、椭圆、菱形），绘制时按住 `Shift` 可锁定比例/角度；
+  - `CanvasToolbar.tsx` 改版为「图形 ▾」下拉菜单、「颜色 ▾」下拉菜单（12 预设色 + 自定义取色器），并在工具栏直接内置「撤销上一步 / 重做下一步」按钮；
+  - `Whiteboard.tsx` 新增「选择 (`V`)」工具与 Konva `<Transformer>` 8 点缩放框，导入图片后自动选中并弹出类 Office 浮条（拖动位置、拖拽角点改大小、切换直角/圆角/椭圆/菱形裁剪与删除）。
+
+**已验证**
+- `npm run typecheck && vite build`（`exec-shim.cjs`）：0 error，新增 `CodeInkOverlay` 独立拆包仅 11.14 kB（gzip 4.31 kB）。
+- 本地 `wrangler dev --port 8787` + `npm run smoke` 回归通过；Microsoft Edge 双隔离上下文 E2E 实测 0 报错：
+  - 新建代码房默认空白无模板；
+  - 导入 `solution.py` 自动切 `Python` 且双端实时同步；
+  - 代码界面「画笔批注」画笔+箭头同步至对端、独立撤销/重做、显隐开关正常；
+  - 画板 8 种图形下拉与 12 色+自定义颜色下拉正常，绘制菱形与双向箭头；
+  - 贴图后自动选中、拖动位置、切换 `ellipse` 椭圆裁剪形状、工具栏撤销/重做、离屏 PNG 与 JSON 导出均完整包含新图形、裁剪形状与 `codeShapes`；
+  - 回放页代码 Tab 同步渲染代码批注层，画板 Tab 正常渲染新图形与椭圆底图。
+
+**未验证**
+- Konva `Transformer` 在真机触屏上的拖拽缩放手感；
+- 本轮改动尚未 commit / push 到 GitHub。
 - 计时器完整倒计时归零后的 UI 切换与旧 `replay` key 在线迁移路径。
 - 正式 Cloudflare 线上部署与 GitHub 仓库右侧 About 字段更新（需浏览器在 GitHub 网页手动填写）。

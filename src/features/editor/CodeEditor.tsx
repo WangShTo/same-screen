@@ -16,6 +16,10 @@ type Props = {
   readOnly?: boolean
   placeholderText?: string
   onCursor?: (line: number, column: number) => void
+  /** 向外同步滚动偏移，供代码区画笔批注覆盖层锚定代码行 */
+  onScroll?: (scrollLeft: number, scrollTop: number) => void
+  /** 供外部（如画笔开启时滚轮穿透）获取底层滚动容器 */
+  scrollContainerRef?: React.MutableRefObject<HTMLElement | null>
   className?: string
 }
 
@@ -28,6 +32,8 @@ export function CodeEditor({
   readOnly = false,
   placeholderText = '在这里输入…',
   onCursor,
+  onScroll,
+  scrollContainerRef,
   className,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null)
@@ -37,6 +43,8 @@ export function CodeEditor({
   const readOnlyCompartment = useRef(new Compartment())
   const cursorRef = useRef(onCursor)
   cursorRef.current = onCursor
+  const scrollRef = useRef(onScroll)
+  scrollRef.current = onScroll
 
   // 创建/销毁编辑器：只在绑定对象或只读模式变化时重建（切 Tab 不重建，靠 CSS 隐藏）
   useEffect(() => {
@@ -46,8 +54,6 @@ export function CodeEditor({
     const view = new EditorView({
       parent: host,
       state: EditorState.create({
-        // 关键：把 Y.Text 里已有的内容塞进初始 state。
-        // yCollab 的 YSyncPlugin 只在 ytext 变化时同步，不预置就会一直显示空白。
         doc: ytext.toString(),
         extensions: [
           ...buildExtensions({
@@ -73,7 +79,19 @@ export function CodeEditor({
     })
     viewRef.current = view
 
+    const scroller = view.scrollDOM
+    if (scrollContainerRef) scrollContainerRef.current = scroller
+    const handleScroll = () => {
+      scrollRef.current?.(scroller.scrollLeft, scroller.scrollTop)
+    }
+    scroller.addEventListener('scroll', handleScroll, { passive: true })
+    handleScroll()
+
     return () => {
+      scroller.removeEventListener('scroll', handleScroll)
+      if (scrollContainerRef && scrollContainerRef.current === scroller) {
+        scrollContainerRef.current = null
+      }
       viewRef.current = null
       view.destroy()
     }

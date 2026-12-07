@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Circle, Group, Layer, Stage, Text } from 'react-konva'
+import { Circle, Group, Layer, Stage, Text, Transformer } from 'react-konva'
+import { Trash2 } from 'lucide-react'
 import type Konva from 'konva'
 import type * as Y from 'yjs'
 import type { Awareness } from 'y-protocols/awareness'
@@ -8,12 +9,23 @@ import { CanvasToolbar } from './CanvasToolbar'
 import { compressImageBlob } from './imagePaste'
 import { ShapeNode } from './ShapeNode'
 import { useCanvasUi } from './store'
-import { isShape, MAX_CANVAS_IMAGES, orderShapesForRender, shapeId, type Shape } from './types'
+import {
+  IMAGE_CLIP_SHAPES,
+  isBoxShape,
+  isLineLikeShape,
+  isShape,
+  MAX_CANVAS_IMAGES,
+  orderShapesForRender,
+  shapeId,
+  type ImageClipShape,
+  type Shape,
+} from './types'
 
 type Props = {
   ydoc: Y.Doc
   userId: string
   undoManager: Y.UndoManager
+  undoState: { undo: number; redo: number }
   awareness: Awareness | null
   readOnly?: boolean
   pan: { x: number; y: number }
@@ -36,13 +48,11 @@ const LASER_FADE_MS = 900
 const LASER_MAX_POINTS = 48
 const LASER_COLOR = '#ff4d4f'
 
-const CURSOR: Record<string, string> = {
-  pen: 'crosshair',
-  rect: 'crosshair',
-  arrow: 'crosshair',
-  text: 'text',
-  laser: 'crosshair',
-  eraser: 'cell',
+function cursorForTool(tool: string): string {
+  if (tool === 'select') return 'default'
+  if (tool === 'text') return 'text'
+  if (tool === 'eraser') return 'cell'
+  return 'crosshair'
 }
 
 function readShapes(map: Y.Map<Shape>): Shape[] {
@@ -53,23 +63,53 @@ function readShapes(map: Y.Map<Shape>): Shape[] {
 const ShapesLayer = memo(function ShapesLayer({
   shapes,
   listening,
+  selectable,
+  selectedId,
+  onSelect,
+  onTransformChange,
 }: {
   shapes: Shape[]
   listening: boolean
+  selectable: boolean
+  selectedId: string | null
+  onSelect: (id: string) => void
+  onTransformChange: (id: string, patch: Partial<Shape>) => void
 }) {
   return (
     <Layer listening={listening}>
       {shapes.map((shape) => (
-        <ShapeNode key={shape.id} shape={shape} />
+        <ShapeNode
+          key={shape.id}
+          shape={shape}
+          selectable={selectable}
+          selected={selectedId === shape.id}
+          onSelect={onSelect}
+          onTransformChange={onTransformChange}
+        />
       ))}
     </Layer>
   )
 })
 
+function snapLinePoint(
+  start: { x: number; y: number },
+  pos: { x: number; y: number },
+  shiftKey: boolean,
+): { x: number; y: number } {
+  if (!shiftKey) return pos
+  const dx = pos.x - start.x
+  const dy = pos.y - start.y
+  const len = Math.hypot(dx, dy)
+  if (len === 0) return pos
+  const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4)
+  return { x: start.x + Math.cos(angle) * len, y: start.y + Math.sin(angle) * len }
+}
+
 export function Whiteboard({
   ydoc,
   userId,
   undoManager,
+  undoState,
   awareness,
   readOnly = false,
   pan,
@@ -80,9 +120,11 @@ export function Whiteboard({
   const color = useCanvasUi((state) => state.color)
   const strokeWidth = useCanvasUi((state) => state.strokeWidth)
   const setTool = useCanvasUi((state) => state.setTool)
+  const setShapeTool = useCanvasUi((state) => state.setShapeTool)
 
   const wrapRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<Konva.Stage>(null)
+  const trRef = useRef<Konva.Transformer>(null)
   const laserCanvasRef = useRef<HTMLCanvasElement>(null)
   const startRef = useRef<{ x: number; y: number } | null>(null)
   const pointsRef = useRef<number[]>([])
@@ -90,6 +132,7 @@ export function Whiteboard({
 
   const [size, setSize] = useState({ w: 0, h: 0 })
   const [shapes, setShapes] = useState<Shape[]>(() => readShapes(map))
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [draft, setDraft] = useState<Shape | null>(null)
   const [textDraft, setTextDraft] = useState<{ x: number; y: number; value: string } | null>(null)
   const [peerCursors, setPeerCursors] = useState<PeerCursor[]>([])
@@ -116,10 +159,14 @@ export function Whiteboard({
   const laserRafRef = useRef<number | null>(null)
 
   const imageCount = useMemo(() => shapes.filter((s) => s.type === 'image').length, [shapes])
+  const selectedShape = useMemo(
+    () => (selectedId ? (shapes.find((s) => s.id === selectedId) ?? null) : null),
+    [shapes, selectedId],
+  )
 
   const flashToast = useCallback((msg: string) => {
     setToast(msg)
-    window.setTimeout(() => setToast((prev) => (prev === msg ? '' : prev)), 2200)
+    window.setTimeout(() => setToast((prev) => (prev === msg ? '' : prev)), 2400)
   }, [])
 
   // 共享图元跟着 Y.Map 走，不另存一份
@@ -129,6 +176,65 @@ export function Whiteboard({
     sync()
     return () => map.unobserve(sync)
   }, [map])
+
+  // 切离选择工具或目标被删除时自动取消选中
+  useEffect(() => {
+    if (tool !== 'select' || readOnly) setSelectedId(null)
+  }, [tool, readOnly])
+
+  useEffect(() => {
+    if (selectedId && !shapes.some((s) => s.id === selectedId)) {
+      setSelectedId(null)
+    }
+  }, [shapes, selectedId])
+
+  // 将 Konva Transformer 绑定到当前选中的图片或几何图元（提供类 Office 8 点自由缩放）
+  useEffect(() => {
+    const tr = trRef.current
+    const stage = stageRef.current
+    if (!tr || !stage) return
+    if (readOnly || tool !== 'select' || !selectedId || !selectedShape || selectedShape.type === 'text') {
+      tr.nodes([])
+      tr.getLayer()?.batchDraw()
+      return
+    }
+    const targetNode = stage.findOne(`#${selectedId}`)
+    if (targetNode) {
+      tr.nodes([targetNode])
+      tr.getLayer()?.batchDraw()
+    } else {
+      tr.nodes([])
+    }
+  }, [selectedId, selectedShape, tool, readOnly, shapes])
+
+  const handleTransformChange = useCallback(
+    (id: string, patch: Partial<Shape>) => {
+      if (readOnly) return
+      const cur = map.get(id)
+      if (!cur) return
+      withLocalOrigin(ydoc, () => {
+        map.set(id, { ...cur, ...patch })
+      })
+    },
+    [readOnly, map, ydoc],
+  )
+
+  const handleChangeImageClip = useCallback(
+    (clipShape: ImageClipShape) => {
+      if (!selectedId || readOnly) return
+      handleTransformChange(selectedId, { clipShape })
+    },
+    [selectedId, readOnly, handleTransformChange],
+  )
+
+  const handleDeleteSelected = useCallback(() => {
+    if (!selectedId || readOnly || !map.has(selectedId)) return
+    const target = selectedId
+    setSelectedId(null)
+    withLocalOrigin(ydoc, () => {
+      map.delete(target)
+    })
+  }, [selectedId, readOnly, map, ydoc])
 
   // 启动激光笔 60fps 渐隐渲染循环（无拖尾点时自动休眠，零空转 CPU）
   const scheduleLaserRender = useCallback(() => {
@@ -191,7 +297,6 @@ export function Whiteboard({
           const life = Math.max(0, 1 - (now - b.t) / LASER_FADE_MS)
           if (life <= 0) continue
 
-          // 外层红色激光光晕
           ctx.globalAlpha = life * 0.85
           ctx.strokeStyle = trail.color
           ctx.lineWidth = Math.max(1, 6 * life)
@@ -200,7 +305,6 @@ export function Whiteboard({
           ctx.lineTo(b.x, b.y)
           ctx.stroke()
 
-          // 内层亮白高光芯
           ctx.globalAlpha = life * 0.95
           ctx.strokeStyle = '#ffffff'
           ctx.lineWidth = Math.max(0.5, 2 * life)
@@ -219,7 +323,6 @@ export function Whiteboard({
     laserRafRef.current = window.requestAnimationFrame(draw)
   }, [])
 
-  // 平移变化时若有激活中的激光尾迹，立即重绘对齐坐标
   useEffect(() => {
     if (laserTrailsRef.current.size > 0) scheduleLaserRender()
   }, [pan.x, pan.y, size.w, size.h, scheduleLaserRender])
@@ -262,7 +365,6 @@ export function Whiteboard({
             remoteLaserStampRef.current.set(clientId, laser.ts)
             const pts: LaserPoint[] = []
             const count = Math.floor(laser.points.length / 2)
-            // 按点在批次内的先后分布轻微时间梯度，让远端尾迹也自然收尖渐隐
             for (let i = 0; i < count; i++) {
               const x = laser.points[i * 2]
               const y = laser.points[i * 2 + 1]
@@ -331,13 +433,13 @@ export function Whiteboard({
     return () => observer.disconnect()
   }, [])
 
-  // 贴入图片：支持粘贴截图和工具栏选图，客户端压缩后居中写入 Y.Map
+  // 贴入图片：导入后自动切到「选择」工具并选中，像 Office 一样立刻可拖动、缩放和换形状
   const insertImageBlob = useCallback(
     async (blob: Blob) => {
       if (readOnly) return
       const curImages = [...map.values()].filter((s) => isShape(s) && s.type === 'image').length
       if (curImages >= MAX_CANVAS_IMAGES) {
-        flashToast(`画板最多贴 ${MAX_CANVAS_IMAGES} 张图，用橡皮点旧图可删除`)
+        flashToast(`画板最多贴 ${MAX_CANVAS_IMAGES} 张图，选中旧图按 Delete 或用橡皮删掉再贴`)
         return
       }
       try {
@@ -357,20 +459,23 @@ export function Whiteboard({
             w,
             h,
             src,
+            clipShape: 'rect',
             color: '#ffffff',
             width: 0,
             userId,
           })
         })
-        flashToast('已贴图，可直接在图上圈画')
+        setTool('select')
+        setSelectedId(id)
+        flashToast('已贴图：可直接拖动位置、拖角点缩放或切换形状')
       } catch (err: unknown) {
         flashToast(err instanceof Error ? err.message : '贴图失败')
       }
     },
-    [readOnly, map, ydoc, userId, flashToast],
+    [readOnly, map, ydoc, userId, setTool, flashToast],
   )
 
-  // 全局监听 Ctrl/⌘+V 粘贴截图到画板（只拦包含图片文件的粘贴，不干扰文本粘贴）
+  // 全局监听 Ctrl/⌘+V 粘贴截图到画板
   useEffect(() => {
     if (readOnly) return
     const onPaste = (event: ClipboardEvent) => {
@@ -393,38 +498,66 @@ export function Whiteboard({
     return () => window.removeEventListener('paste', onPaste)
   }, [readOnly, insertImageBlob])
 
-  // 快捷键：B/R/A/T/L/E；Ctrl/⌘+Z 撤销画板、Ctrl/⌘+Shift+Z 重做画板（只撤自己的）
+  // 快捷键：V/B/R/O/D/A/T/L/E；Ctrl+Z 撤销、Ctrl+Shift+Z / Ctrl+Y 重做；Delete 删除选中图元
   useEffect(() => {
     if (readOnly) return
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       if (target?.isContentEditable || target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return
       const key = event.key.toLowerCase()
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && key === 'z') {
-        event.preventDefault()
-        if (event.shiftKey) undoManager.redo()
-        else undoManager.undo()
-        return
+      if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+        if (key === 'z') {
+          event.preventDefault()
+          if (event.shiftKey) undoManager.redo()
+          else undoManager.undo()
+          return
+        }
+        if (key === 'y') {
+          event.preventDefault()
+          undoManager.redo()
+          return
+        }
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return
-      const found = ({
-        b: 'pen',
-        r: 'rect',
-        a: 'arrow',
-        t: 'text',
-        l: 'laser',
-        e: 'eraser',
-      } as const)[key as 'b']
-      if (found) {
-        setTool(found)
+      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedId) {
+        event.preventDefault()
+        handleDeleteSelected()
+        return
+      }
+      if (key === 'v') {
+        setTool('select')
+        event.preventDefault()
+      } else if (key === 'b') {
+        setTool('pen')
+        event.preventDefault()
+      } else if (key === 't') {
+        setTool('text')
+        event.preventDefault()
+      } else if (key === 'l') {
+        setTool('laser')
+        event.preventDefault()
+      } else if (key === 'e') {
+        setTool('eraser')
+        event.preventDefault()
+      } else if (key === 'r') {
+        setShapeTool('rect')
+        event.preventDefault()
+      } else if (key === 'o') {
+        setShapeTool('ellipse')
+        event.preventDefault()
+      } else if (key === 'd') {
+        setShapeTool('diamond')
+        event.preventDefault()
+      } else if (key === 'a') {
+        setShapeTool('arrow')
         event.preventDefault()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [readOnly, setTool, undoManager])
+  }, [readOnly, setTool, setShapeTool, undoManager, selectedId, handleDeleteSelected])
 
-  // 空格是平移修饰键；输入框/可编辑区里不拦截，保证能正常打空格
+  // 空格平移修饰键
   useEffect(() => {
     const isEditable = (target: EventTarget | null) => {
       const el = target as HTMLElement | null
@@ -477,17 +610,13 @@ export function Whiteboard({
 
   function clearBoard() {
     if (readOnly || map.size === 0) return
+    setSelectedId(null)
     withLocalOrigin(ydoc, () => {
       for (const key of [...map.keys()]) map.delete(key)
     })
-    flashToast('已清空画板（Ctrl+Z 可恢复）')
+    flashToast('已清空画板（点撤销或 Ctrl+Z 可恢复）')
   }
 
-  /**
-   * 橡皮智能命中：
-   * - 优先删除最顶层的非底图图元（笔迹/矩形/箭头/文字），擦批注绝不会误删底图；
-   * - 仅在明确点击（pointerdown，allowImage=true）且该处无上层图元时，才删除底图。
-   */
   function eraseAt(allowImage: boolean) {
     const stage = stageRef.current
     const screen = stage?.getPointerPosition()
@@ -534,7 +663,6 @@ export function Whiteboard({
   function handlePointerDown(event: Konva.KonvaEventObject<PointerEvent>) {
     const evt = event.evt
 
-    // 手机双指平移：记录触点，两指同时按下立即取消草稿并进入平移
     if (evt.pointerType === 'touch') {
       touchPointsRef.current.set(evt.pointerId, { x: evt.clientX, y: evt.clientY })
       if (touchPointsRef.current.size === 2) {
@@ -555,7 +683,6 @@ export function Whiteboard({
     }
 
     const button = evt.button
-    // 中键、空格+左键，或只读模式下的左键拖动 = 平移
     if (button === 1 || (button === 0 && (spaceHeld || readOnly))) {
       evt.preventDefault()
       panDragRef.current = {
@@ -568,6 +695,15 @@ export function Whiteboard({
       return
     }
     if (readOnly || button !== 0) return
+
+    // 选择工具下点击画布空白区域取消选中
+    if (tool === 'select') {
+      if (event.target === event.target.getStage()) {
+        setSelectedId(null)
+      }
+      return
+    }
+
     const pos = pointer()
     if (!pos) return
 
@@ -599,12 +735,12 @@ export function Whiteboard({
     if (tool === 'pen') {
       pointsRef.current = [pos.x, pos.y]
       setDraft({ id: shapeId(), type: 'pen', points: [pos.x, pos.y], color, width: strokeWidth, userId })
-    } else if (tool === 'rect') {
-      setDraft({ id: shapeId(), type: 'rect', x: pos.x, y: pos.y, w: 0, h: 0, color, width: strokeWidth, userId })
-    } else {
+    } else if (isBoxShape(tool)) {
+      setDraft({ id: shapeId(), type: tool, x: pos.x, y: pos.y, w: 0, h: 0, color, width: strokeWidth, userId })
+    } else if (isLineLikeShape(tool)) {
       setDraft({
         id: shapeId(),
-        type: 'arrow',
+        type: tool,
         points: [pos.x, pos.y, pos.x, pos.y],
         color,
         width: strokeWidth,
@@ -638,7 +774,7 @@ export function Whiteboard({
     if (!pos) return
     publishPointer(pos)
 
-    if (readOnly) return
+    if (readOnly || tool === 'select') return
 
     if (tool === 'laser') {
       if (laserActiveRef.current) pushLocalLaserPoint(pos)
@@ -663,13 +799,21 @@ export function Whiteboard({
       return
     }
 
-    if (draft.type === 'rect') {
-      setDraft({ ...draft, w: pos.x - start.x, h: pos.y - start.y })
+    if (isBoxShape(draft.type)) {
+      let w = pos.x - start.x
+      let h = pos.y - start.y
+      if (evt.shiftKey) {
+        const side = Math.max(Math.abs(w), Math.abs(h))
+        w = (w < 0 ? -1 : 1) * side
+        h = (h < 0 ? -1 : 1) * side
+      }
+      setDraft({ ...draft, w, h })
       return
     }
 
-    if (draft.type === 'arrow') {
-      setDraft({ ...draft, points: [start.x, start.y, pos.x, pos.y] })
+    if (isLineLikeShape(draft.type)) {
+      const snapped = snapLinePoint(start, pos, evt.shiftKey)
+      setDraft({ ...draft, points: [start.x, start.y, snapped.x, snapped.y] })
     }
   }
 
@@ -707,14 +851,14 @@ export function Whiteboard({
       commit({ ...shape, points })
       return
     }
-    if (shape.type === 'rect') {
+    if (isBoxShape(shape.type)) {
       if (Math.abs(shape.w ?? 0) < 3 || Math.abs(shape.h ?? 0) < 3) return
       const x = Math.min(shape.x ?? 0, (shape.x ?? 0) + (shape.w ?? 0))
       const y = Math.min(shape.y ?? 0, (shape.y ?? 0) + (shape.h ?? 0))
       commit({ ...shape, x, y, w: Math.abs(shape.w ?? 0), h: Math.abs(shape.h ?? 0) })
       return
     }
-    if (shape.type === 'arrow') {
+    if (isLineLikeShape(shape.type)) {
       const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = shape.points ?? []
       if (Math.hypot(x2 - x1, y2 - y1) < 6) return
       commit(shape)
@@ -750,6 +894,7 @@ export function Whiteboard({
   }
 
   const preview = draft && draft.type !== 'text' ? draft : null
+  const selectable = !readOnly && tool === 'select'
 
   return (
     <div
@@ -775,7 +920,7 @@ export function Whiteboard({
         void insertImageBlob(file)
       }}
       style={{
-        cursor: panning ? 'grabbing' : spaceHeld || readOnly ? 'grab' : CURSOR[tool] ?? 'default',
+        cursor: panning ? 'grabbing' : spaceHeld || readOnly ? 'grab' : cursorForTool(tool),
         touchAction: 'none',
         backgroundPosition: `${pan.x}px ${pan.y}px`,
       }}
@@ -795,11 +940,35 @@ export function Whiteboard({
         onPointerCancel={handlePointerUp}
         onPointerLeave={handlePointerLeave}
       >
-        <ShapesLayer shapes={shapes} listening={!readOnly && tool === 'eraser'} />
-        <Layer listening={false}>
+        <ShapesLayer
+          shapes={shapes}
+          listening={!readOnly && (tool === 'eraser' || tool === 'select')}
+          selectable={selectable}
+          selectedId={selectedId}
+          onSelect={setSelectedId}
+          onTransformChange={handleTransformChange}
+        />
+        <Layer listening={selectable}>
           {preview && <ShapeNode shape={preview} />}
+          {selectable && (
+            <Transformer
+              ref={trRef}
+              rotateEnabled={false}
+              keepRatio={false}
+              borderStroke="#6ea8fe"
+              borderStrokeWidth={1.5}
+              anchorStroke="#6ea8fe"
+              anchorFill="#0b0d10"
+              anchorSize={8}
+              anchorCornerRadius={2}
+              boundBoxFunc={(oldBox, newBox) => {
+                if (newBox.width < 32 || newBox.height < 32) return oldBox
+                return newBox
+              }}
+            />
+          )}
           {peerCursors.map((cursor) => (
-            <Group key={cursor.id} x={cursor.x} y={cursor.y}>
+            <Group key={cursor.id} x={cursor.x} y={cursor.y} listening={false}>
               <Circle radius={4} fill={cursor.color} opacity={0.95} />
               <Text text={cursor.name} x={8} y={6} fontSize={11} fill={cursor.color} opacity={0.85} />
             </Group>
@@ -817,9 +986,56 @@ export function Whiteboard({
         <CanvasToolbar
           hasShapes={shapes.length > 0}
           imageCount={imageCount}
+          undoCount={undoState.undo}
+          redoCount={undoState.redo}
+          onUndo={() => undoManager.undo()}
+          onRedo={() => undoManager.redo()}
           onUploadImage={(file) => void insertImageBlob(file)}
           onClearBoard={clearBoard}
         />
+      )}
+
+      {/* 选中图片或图形后的类 Office 浮动属性条：切换图片裁剪形状 / 一键删除 */}
+      {selectable && selectedShape && (
+        <div
+          className="absolute z-20 flex items-center gap-1 rounded-xl border border-line bg-panel/95 px-2 py-1 shadow-xl backdrop-blur"
+          style={{
+            left: Math.max(12, Math.min(Math.max(12, size.w - 280), (selectedShape.x ?? 0) + pan.x)),
+            top: Math.max(60, (selectedShape.y ?? 0) + pan.y - 42),
+          }}
+        >
+          {selectedShape.type === 'image' && (
+            <>
+              <span className="px-1 text-[10px] text-fg-faint">形状</span>
+              {IMAGE_CLIP_SHAPES.map((item) => {
+                const active = (selectedShape.clipShape ?? 'rect') === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleChangeImageClip(item.id)}
+                    className={`rounded-md px-2 py-0.5 text-[11px] transition-colors ${
+                      active ? 'bg-accent/20 text-accent' : 'text-fg-dim hover:bg-panel-2 hover:text-fg'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                )
+              })}
+              <span className="mx-0.5 h-3.5 w-px bg-line" />
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={handleDeleteSelected}
+            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-red-300 hover:bg-red-500/15"
+            title="删除选中图元 (Delete)"
+          >
+            <Trash2 className="h-3 w-3" />
+            删除
+          </button>
+        </div>
       )}
 
       {(pan.x !== 0 || pan.y !== 0) && (
@@ -861,13 +1077,13 @@ export function Whiteboard({
 
       {dragOver && !readOnly && (
         <div className="pointer-events-none absolute inset-3 z-20 grid place-items-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-[1px]">
-          <span className="rounded-lg bg-panel/90 px-3 py-1.5 text-xs text-fg">松手将图片贴入画板作为底图</span>
+          <span className="rounded-lg bg-panel/90 px-3 py-1.5 text-xs text-fg">松手将图片贴入画板（可自由拖动缩放）</span>
         </div>
       )}
 
       {shapes.length === 0 && !draft && (
         <p className="pointer-events-none absolute inset-x-0 bottom-6 text-center text-xs text-fg-faint">
-          {readOnly ? '等待对方绘制，可拖动画板查看' : '画一笔，或粘贴 / 拖入截图直接圈画'}
+          {readOnly ? '等待对方绘制，可拖动画板查看' : '画一笔，或粘贴 / 拖入图片自由排版批注'}
         </p>
       )}
     </div>

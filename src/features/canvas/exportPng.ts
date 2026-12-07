@@ -1,5 +1,5 @@
 import type * as Y from 'yjs'
-import { isShape, orderShapesForRender, type Shape } from './types'
+import { isBoxShape, isLineLikeShape, isShape, orderShapesForRender, type ImageClipShape, type Shape } from './types'
 
 const BG_COLOR = '#0b0d10'
 const GRID_COLOR = 'rgba(255, 255, 255, 0.035)'
@@ -41,37 +41,32 @@ function computeBoundingBox(ctx: CanvasRenderingContext2D, shapes: Shape[]): Box
 
   for (const shape of shapes) {
     const pad = Math.max(4, shape.width)
-    switch (shape.type) {
-      case 'pen':
-      case 'arrow': {
-        const pts = shape.points ?? []
-        const extra = shape.type === 'arrow' ? 12 + shape.width : pad
-        for (let i = 0; i + 1 < pts.length; i += 2) {
-          const x = pts[i]!
-          const y = pts[i + 1]!
-          expandBox(box, x - extra, y - extra)
-          expandBox(box, x + extra, y + extra)
-        }
-        break
+    if (shape.type === 'pen' || isLineLikeShape(shape.type)) {
+      const pts = shape.points ?? []
+      const extra = shape.type === 'arrow' || shape.type === 'doubleArrow' ? 12 + shape.width : pad
+      for (let i = 0; i + 1 < pts.length; i += 2) {
+        const x = pts[i]!
+        const y = pts[i + 1]!
+        expandBox(box, x - extra, y - extra)
+        expandBox(box, x + extra, y + extra)
       }
-      case 'rect':
-      case 'image': {
-        const x = shape.x ?? 0
-        const y = shape.y ?? 0
-        const w = shape.w ?? 0
-        const h = shape.h ?? 0
-        expandBox(box, Math.min(x, x + w) - pad, Math.min(y, y + h) - pad)
-        expandBox(box, Math.max(x, x + w) + pad, Math.max(y, y + h) + pad)
-        break
-      }
-      case 'text': {
-        const x = shape.x ?? 0
-        const y = shape.y ?? 0
-        const measured = measureTextLines(ctx, shape)
-        expandBox(box, x, y)
-        expandBox(box, x + measured.w + 8, y + measured.h + 4)
-        break
-      }
+      continue
+    }
+    if (shape.type === 'image' || isBoxShape(shape.type)) {
+      const x = shape.x ?? 0
+      const y = shape.y ?? 0
+      const w = shape.w ?? 0
+      const h = shape.h ?? 0
+      expandBox(box, Math.min(x, x + w) - pad, Math.min(y, y + h) - pad)
+      expandBox(box, Math.max(x, x + w) + pad, Math.max(y, y + h) + pad)
+      continue
+    }
+    if (shape.type === 'text') {
+      const x = shape.x ?? 0
+      const y = shape.y ?? 0
+      const measured = measureTextLines(ctx, shape)
+      expandBox(box, x, y)
+      expandBox(box, x + measured.w + 8, y + measured.h + 4)
     }
   }
 
@@ -88,6 +83,42 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
     img.onerror = () => resolve(null)
     img.src = src
   })
+}
+
+function traceRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  const rad = Math.max(0, Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2))
+  ctx.beginPath()
+  ctx.moveTo(x + rad, y)
+  ctx.lineTo(x + w - rad, y)
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad)
+  ctx.lineTo(x + w, y + h - rad)
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h)
+  ctx.lineTo(x + rad, y + h)
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad)
+  ctx.lineTo(x, y + rad)
+  ctx.quadraticCurveTo(x, y, x + rad, y)
+  ctx.closePath()
+}
+
+function traceClipPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, clip: ImageClipShape) {
+  if (clip === 'rounded') {
+    traceRoundedRect(ctx, x, y, w, h, Math.min(20, Math.min(w, h) * 0.16))
+  } else if (clip === 'ellipse') {
+    ctx.beginPath()
+    ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2)
+    ctx.closePath()
+  } else if (clip === 'diamond') {
+    ctx.beginPath()
+    ctx.moveTo(x + w / 2, y)
+    ctx.lineTo(x + w, y + h / 2)
+    ctx.lineTo(x + w / 2, y + h)
+    ctx.lineTo(x, y + h / 2)
+    ctx.closePath()
+  } else {
+    ctx.beginPath()
+    ctx.rect(x, y, w, h)
+    ctx.closePath()
+  }
 }
 
 function drawSmoothPen(ctx: CanvasRenderingContext2D, pts: number[], color: string, width: number) {
@@ -109,7 +140,35 @@ function drawSmoothPen(ctx: CanvasRenderingContext2D, pts: number[], color: stri
   ctx.restore()
 }
 
-function drawArrow(ctx: CanvasRenderingContext2D, pts: number[], color: string, width: number) {
+function drawArrowHead(
+  ctx: CanvasRenderingContext2D,
+  tipX: number,
+  tipY: number,
+  angle: number,
+  headLen: number,
+  headWidth: number,
+) {
+  ctx.beginPath()
+  ctx.moveTo(tipX, tipY)
+  ctx.lineTo(
+    tipX - Math.cos(angle) * headLen + Math.sin(angle) * headWidth,
+    tipY - Math.sin(angle) * headLen - Math.cos(angle) * headWidth,
+  )
+  ctx.lineTo(
+    tipX - Math.cos(angle) * headLen - Math.sin(angle) * headWidth,
+    tipY - Math.sin(angle) * headLen + Math.cos(angle) * headWidth,
+  )
+  ctx.closePath()
+  ctx.fill()
+}
+
+function drawArrowLike(
+  ctx: CanvasRenderingContext2D,
+  pts: number[],
+  color: string,
+  width: number,
+  bothEnds: boolean,
+) {
   if (pts.length < 4) return
   const x1 = pts[0]!
   const y1 = pts[1]!
@@ -126,25 +185,17 @@ function drawArrow(ctx: CanvasRenderingContext2D, pts: number[], color: string, 
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
 
+  const startX = bothEnds ? x1 + Math.cos(angle) * (headLen * 0.6) : x1
+  const startY = bothEnds ? y1 + Math.sin(angle) * (headLen * 0.6) : y1
   const endX = x2 - Math.cos(angle) * (headLen * 0.6)
   const endY = y2 - Math.sin(angle) * (headLen * 0.6)
   ctx.beginPath()
-  ctx.moveTo(x1, y1)
+  ctx.moveTo(startX, startY)
   ctx.lineTo(endX, endY)
   ctx.stroke()
 
-  ctx.beginPath()
-  ctx.moveTo(x2, y2)
-  ctx.lineTo(
-    x2 - Math.cos(angle) * headLen + Math.sin(angle) * headWidth,
-    y2 - Math.sin(angle) * headLen - Math.cos(angle) * headWidth,
-  )
-  ctx.lineTo(
-    x2 - Math.cos(angle) * headLen - Math.sin(angle) * headWidth,
-    y2 - Math.sin(angle) * headLen + Math.cos(angle) * headWidth,
-  )
-  ctx.closePath()
-  ctx.fill()
+  drawArrowHead(ctx, x2, y2, angle, headLen, headWidth)
+  if (bothEnds) drawArrowHead(ctx, x1, y1, angle + Math.PI, headLen, headWidth)
   ctx.restore()
 }
 
@@ -152,7 +203,7 @@ function drawArrow(ctx: CanvasRenderingContext2D, pts: number[], color: string, 
  * 离屏导出完整画板 PNG：
  * - 不依赖 Whiteboard 是否挂载（在代码/文档 Tab 也能直接导）；
  * - 带深色背景与细网格（发微信/白底看图器不会隐身）；
- * - 按所有图元的实际包围盒自动裁剪 + 留白，平移到视野外的内容也会完整保留。
+ * - 支持全部 8 种几何图形与图片自定义裁剪形状（直角/圆角/椭圆/菱形）。
  */
 export async function exportBoardToPng(doc: Y.Doc): Promise<string | null> {
   const rawShapes = [...doc.getMap<Shape>('shapes').values()].filter(isShape)
@@ -167,7 +218,6 @@ export async function exportBoardToPng(doc: Y.Doc): Promise<string | null> {
   const contentW = Math.max(MIN_WIDTH, box.maxX - box.minX + PADDING * 2)
   const contentH = Math.max(MIN_HEIGHT, box.maxY - box.minY + PADDING * 2)
 
-  // 若用户画得极分散，等比缩小至安全尺寸上限，防止浏览器 canvas 分配失败
   const clampScale = Math.min(1, MAX_EDGE / Math.max(contentW, contentH))
   const outW = Math.max(1, Math.round(contentW * clampScale))
   const outH = Math.max(1, Math.round(contentH * clampScale))
@@ -178,7 +228,6 @@ export async function exportBoardToPng(doc: Y.Doc): Promise<string | null> {
   const ctx = canvas.getContext('2d')
   if (!ctx) return null
 
-  // 深色底 + 32px 网格
   ctx.fillStyle = BG_COLOR
   ctx.fillRect(0, 0, canvas.width, canvas.height)
 
@@ -205,7 +254,6 @@ export async function exportBoardToPng(doc: Y.Doc): Promise<string | null> {
 
   ctx.translate(offsetX, offsetY)
 
-  // 预加载底图
   const imageCache = new Map<string, HTMLImageElement | null>()
   await Promise.all(
     ordered
@@ -218,29 +266,107 @@ export async function exportBoardToPng(doc: Y.Doc): Promise<string | null> {
   )
 
   for (const shape of ordered) {
+    const x = shape.x ?? 0
+    const y = shape.y ?? 0
+    const w = shape.w ?? 0
+    const h = shape.h ?? 0
+
     switch (shape.type) {
       case 'image': {
         const img = imageCache.get(shape.id)
         if (img) {
-          ctx.drawImage(img, shape.x ?? 0, shape.y ?? 0, shape.w ?? img.width, shape.h ?? img.height)
+          const iw = w || img.width
+          const ih = h || img.height
+          ctx.save()
+          traceClipPath(ctx, x, y, iw, ih, shape.clipShape ?? 'rect')
+          ctx.clip()
+          ctx.drawImage(img, x, y, iw, ih)
+          ctx.restore()
         }
         break
       }
       case 'pen':
         drawSmoothPen(ctx, shape.points ?? [], shape.color, shape.width)
         break
+      case 'line': {
+        const pts = shape.points ?? []
+        if (pts.length >= 4) {
+          ctx.save()
+          ctx.strokeStyle = shape.color
+          ctx.lineWidth = shape.width
+          ctx.lineCap = 'round'
+          ctx.beginPath()
+          ctx.moveTo(pts[0]!, pts[1]!)
+          ctx.lineTo(pts[pts.length - 2]!, pts[pts.length - 1]!)
+          ctx.stroke()
+          ctx.restore()
+        }
+        break
+      }
+      case 'arrow':
+        drawArrowLike(ctx, shape.points ?? [], shape.color, shape.width, false)
+        break
+      case 'doubleArrow':
+        drawArrowLike(ctx, shape.points ?? [], shape.color, shape.width, true)
+        break
       case 'rect': {
         ctx.save()
         ctx.strokeStyle = shape.color
         ctx.lineWidth = shape.width
         ctx.lineJoin = 'round'
-        ctx.strokeRect(shape.x ?? 0, shape.y ?? 0, shape.w ?? 0, shape.h ?? 0)
+        ctx.strokeRect(x, y, w, h)
         ctx.restore()
         break
       }
-      case 'arrow':
-        drawArrow(ctx, shape.points ?? [], shape.color, shape.width)
+      case 'roundedRect': {
+        ctx.save()
+        ctx.strokeStyle = shape.color
+        ctx.lineWidth = shape.width
+        ctx.lineJoin = 'round'
+        traceRoundedRect(ctx, x, y, w, h, Math.min(16, Math.min(Math.abs(w), Math.abs(h)) * 0.22))
+        ctx.stroke()
+        ctx.restore()
         break
+      }
+      case 'ellipse': {
+        ctx.save()
+        ctx.strokeStyle = shape.color
+        ctx.lineWidth = shape.width
+        ctx.beginPath()
+        ctx.ellipse(x + w / 2, y + h / 2, Math.abs(w) / 2, Math.abs(h) / 2, 0, 0, Math.PI * 2)
+        ctx.stroke()
+        ctx.restore()
+        break
+      }
+      case 'diamond': {
+        ctx.save()
+        ctx.strokeStyle = shape.color
+        ctx.lineWidth = shape.width
+        ctx.lineJoin = 'round'
+        ctx.beginPath()
+        ctx.moveTo(x + w / 2, y)
+        ctx.lineTo(x + w, y + h / 2)
+        ctx.lineTo(x + w / 2, y + h)
+        ctx.lineTo(x, y + h / 2)
+        ctx.closePath()
+        ctx.stroke()
+        ctx.restore()
+        break
+      }
+      case 'triangle': {
+        ctx.save()
+        ctx.strokeStyle = shape.color
+        ctx.lineWidth = shape.width
+        ctx.lineJoin = 'round'
+        ctx.beginPath()
+        ctx.moveTo(x + w / 2, y)
+        ctx.lineTo(x + w, y + h)
+        ctx.lineTo(x, y + h)
+        ctx.closePath()
+        ctx.stroke()
+        ctx.restore()
+        break
+      }
       case 'text': {
         const fontSize = Math.max(14, shape.width * 4)
         ctx.save()
@@ -249,7 +375,7 @@ export async function exportBoardToPng(doc: Y.Doc): Promise<string | null> {
         ctx.textBaseline = 'top'
         const lines = (shape.text ?? '').split('\n')
         lines.forEach((line, idx) => {
-          ctx.fillText(line, shape.x ?? 0, (shape.y ?? 0) + idx * fontSize * 1.25)
+          ctx.fillText(line, x, y + idx * fontSize * 1.25)
         })
         ctx.restore()
         break

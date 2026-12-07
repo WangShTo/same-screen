@@ -13,6 +13,7 @@ export type Frame = {
   code: string
   notes: string
   shapes: Shape[]
+  codeShapes: Shape[]
   lang: Lang
   mode: RoomMode
   /** 这一帧用到了多少条 update，用来在时间轴上标进度 */
@@ -97,11 +98,17 @@ export class ReplayPlayer {
       if (isShape(shape)) rawShapes.push(shape)
     })
 
+    const codeShapes: Shape[] = []
+    this.#doc.getMap<Shape>('codeShapes').forEach((shape) => {
+      if (isShape(shape) && shape.type !== 'image') codeShapes.push(shape)
+    })
+
     const meta = this.#doc.getMap('meta')
     return {
       code: this.#doc.getText('code').toString(),
       notes: this.#doc.getText('notes').toString(),
       shapes: orderShapesForRender(rawShapes),
+      codeShapes,
       lang: langFrom(meta.get('lang')),
       mode: modeFrom(meta.get('mode')),
       applied: this.#applied,

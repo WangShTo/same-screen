@@ -240,7 +240,9 @@ export default function Replay() {
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-hidden">
-          {tab === 'code' && frame && <ReplayCode text={frame.code} lang={frame.lang} />}
+          {tab === 'code' && frame && (
+            <ReplayCode text={frame.code} lang={frame.lang} shapes={frame.codeShapes} />
+          )}
           {tab === 'preview' && frame && <MarkdownPreview text={frame.code} />}
           {tab === 'board' && frame && <ReplayCanvas shapes={frame.shapes} />}
           {tab === 'notes' && frame && (

@@ -8,13 +8,14 @@ import { isRoomMode, type RoomMode } from '@/features/room/mode'
 import type { Identity } from '@/lib/identity'
 
 export type UndoState = { undo: number; redo: number }
-export type UndoScope = 'code' | 'notes' | 'board'
+export type UndoScope = 'code' | 'notes' | 'board' | 'codeInk'
 
 export type RoomSession = {
   doc: Y.Doc
   codeUndo: Y.UndoManager
   notesUndo: Y.UndoManager
   boardUndo: Y.UndoManager
+  codeInkUndo: Y.UndoManager
   provider: YProvider | null
   /** 首次与服务端同步完成；没同步完就挂编辑器会出现「文档有内容、编辑器空白」 */
   synced: boolean
@@ -63,6 +64,7 @@ export function useRoomSession(
     code: { undo: 0, redo: 0 },
     notes: { undo: 0, redo: 0 },
     board: { undo: 0, redo: 0 },
+    codeInk: { undo: 0, redo: 0 },
   })
   const [synced, setSynced] = useState(false)
   const [everSynced, setEverSynced] = useState(false)
@@ -167,18 +169,20 @@ export function useRoomSession(
     return () => meta.unobserve(sync)
   }, [bundle.doc])
 
-  // 监听三组独立 UndoManager 栈深
+  // 监听四组独立 UndoManager 栈深
   useEffect(() => {
     const entries: Array<[UndoScope, Y.UndoManager]> = [
       ['code', bundle.codeUndo],
       ['notes', bundle.notesUndo],
       ['board', bundle.boardUndo],
+      ['codeInk', bundle.codeInkUndo],
     ]
     const syncAll = () => {
       setUndoStates({
         code: { undo: bundle.codeUndo.undoStack.length, redo: bundle.codeUndo.redoStack.length },
         notes: { undo: bundle.notesUndo.undoStack.length, redo: bundle.notesUndo.redoStack.length },
         board: { undo: bundle.boardUndo.undoStack.length, redo: bundle.boardUndo.redoStack.length },
+        codeInk: { undo: bundle.codeInkUndo.undoStack.length, redo: bundle.codeInkUndo.redoStack.length },
       })
     }
     for (const [, mgr] of entries) {
@@ -221,6 +225,7 @@ export function useRoomSession(
     codeUndo: bundle.codeUndo,
     notesUndo: bundle.notesUndo,
     boardUndo: bundle.boardUndo,
+    codeInkUndo: bundle.codeInkUndo,
     provider,
     synced,
     everSynced,

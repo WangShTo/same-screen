@@ -60,6 +60,14 @@ export function importRoomJson(doc: Y.Doc, rawText: string): ImportResult {
     validShapes.push(item)
   }
 
+  const rawCodeShapes = Array.isArray(data.codeShapes) ? data.codeShapes : []
+  const validCodeShapes: Shape[] = []
+  for (const item of rawCodeShapes) {
+    if (validCodeShapes.length >= MAX_SHAPES) break
+    if (!isShape(item) || item.type === 'image') continue
+    validCodeShapes.push(item)
+  }
+
   withLocalOrigin(doc, () => {
     const yCode = doc.getText('code')
     if (yCode.length > 0) yCode.delete(0, yCode.length)
@@ -77,11 +85,19 @@ export function importRoomJson(doc: Y.Doc, rawText: string): ImportResult {
       yShapes.set(shape.id, shape)
     }
 
+    const yCodeShapes = doc.getMap<Shape>('codeShapes')
+    for (const key of [...yCodeShapes.keys()]) {
+      yCodeShapes.delete(key)
+    }
+    for (const shape of validCodeShapes) {
+      yCodeShapes.set(shape.id, shape)
+    }
+
     const yMeta = doc.getMap<unknown>('meta')
     if (nextLang) yMeta.set('lang', nextLang)
     if (nextMode) yMeta.set('mode', nextMode)
     yMeta.set('seeded', true)
   })
 
-  return { ok: true, shapesCount: validShapes.length }
+  return { ok: true, shapesCount: validShapes.length + validCodeShapes.length }
 }

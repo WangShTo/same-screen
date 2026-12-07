@@ -3,7 +3,7 @@ import * as Y from 'yjs'
 /**
  * 本机操作的 origin。
  *
- * 画板/笔记/导入里所有本地写入都必须走 `withLocalOrigin`，UndoManager 才认。
+ * 画板/笔记/代码批注/导入里所有本地写入都必须走 `withLocalOrigin`，UndoManager 才认。
  * CodeMirror 侧不用手动加：y-codemirror.next 的 YUndoManagerPlugin 挂载时会
  * 自己 `addTrackedOrigin(syncConf)`、卸载时移除。
  */
@@ -20,12 +20,14 @@ export type RoomDocBundle = {
   notesUndo: Y.UndoManager
   /** 画板图元独立撤销栈（画板撤销不会误撤代码） */
   boardUndo: Y.UndoManager
+  /** 代码区透明批注层独立撤销栈 */
+  codeInkUndo: Y.UndoManager
 }
 
 /**
  * 房间文档的唯一装配点。
  *
- * - 三个共享区各自持有独立的 `Y.UndoManager`，均只追踪本机 origin，避免跨区误撤。
+ * - 四个共享区各自持有独立的 `Y.UndoManager`，均只追踪本机 origin，避免跨区误撤。
  * - 回放页不要用它，用 `createReplayDoc`：回放是只读的，挂 UndoManager 只会让人误以为能改。
  */
 export function createRoomDoc(): RoomDocBundle {
@@ -34,13 +36,15 @@ export function createRoomDoc(): RoomDocBundle {
   const codeUndo = new Y.UndoManager([doc.getText('code')], opts)
   const notesUndo = new Y.UndoManager([doc.getText('notes')], opts)
   const boardUndo = new Y.UndoManager([doc.getMap('shapes')], opts)
-  return { doc, codeUndo, notesUndo, boardUndo }
+  const codeInkUndo = new Y.UndoManager([doc.getMap('codeShapes')], opts)
+  return { doc, codeUndo, notesUndo, boardUndo, codeInkUndo }
 }
 
 export function destroyRoomDoc(bundle: RoomDocBundle): void {
   bundle.codeUndo.destroy()
   bundle.notesUndo.destroy()
   bundle.boardUndo.destroy()
+  bundle.codeInkUndo.destroy()
   bundle.doc.destroy()
 }
 

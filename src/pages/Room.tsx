@@ -4,7 +4,10 @@ import {
   Code2,
   Columns2,
   Eye,
+  EyeOff,
   FileText,
+  FileUp,
+  Highlighter,
   PanelLeftClose,
   PanelLeftOpen,
   PenTool,
@@ -16,6 +19,7 @@ import { isValidRoomCode } from '@/lib/roomCode'
 import { loadIdentity, saveIdentity } from '@/lib/identity'
 import { useMediaQuery } from '@/lib/useMediaQuery'
 import { CodeEditor } from '@/features/editor/CodeEditor'
+import { CODE_FILE_ACCEPT, importCodeFile } from '@/features/editor/importCode'
 import { MarkdownPreview } from '@/features/editor/MarkdownPreview'
 import { usePresence } from '@/features/presence/usePresence'
 import { modeFrom, type RoomMode } from '@/features/room/mode'
@@ -25,9 +29,12 @@ import { RoomHeader } from '@/features/room/RoomHeader'
 import { RoomFooter } from '@/features/room/RoomFooter'
 import { NotesEditor, NotesPanel } from '@/features/room/NotesPanel'
 
-// 画板带着 konva（不小），不切画板/分屏就不下载
+// 画板和代码批注层带着 konva（不小），按需下载
 const Whiteboard = lazy(() =>
   import('@/features/canvas/Whiteboard').then((module) => ({ default: module.Whiteboard })),
+)
+const CodeInkOverlay = lazy(() =>
+  import('@/features/canvas/CodeInkOverlay').then((module) => ({ default: module.CodeInkOverlay })),
 )
 
 type Tab = 'code' | 'preview' | 'board' | 'notes' | 'split'
@@ -100,9 +107,19 @@ function RoomWorkspace({
   const [followingId, setFollowingId] = useState<number | null>(null)
   const [previewText, setPreviewText] = useState('')
 
+  // 代码区融合批注画笔 & 本地代码导入状态
+  const [codeInkActive, setCodeInkActive] = useState(false)
+  const [codeInkVisible, setCodeInkVisible] = useState(true)
+  const [codeInkCount, setCodeInkCount] = useState(0)
+  const [codeScroll, setCodeScroll] = useState({ left: 0, top: 0 })
+  const [codeDragOver, setCodeDragOver] = useState(false)
+  const [codeToast, setCodeToast] = useState('')
+
   const manualTabRef = useRef(false)
   const appliedModeRef = useRef(false)
   const viewThrottleRef = useRef(0)
+  const codeFileInputRef = useRef<HTMLInputElement>(null)
+  const codeScrollerRef = useRef<HTMLElement | null>(null)
 
   const isDesktop = useMediaQuery('(min-width: 768px)')
   const isXl = useMediaQuery('(min-width: 1280px)')
@@ -119,18 +136,51 @@ function RoomWorkspace({
 
   const code = useMemo(() => session.doc.getText('code'), [session.doc])
   const notes = useMemo(() => session.doc.getText('notes'), [session.doc])
+  const codeShapes = useMemo(() => session.doc.getMap('codeShapes'), [session.doc])
   const awareness = session.provider?.awareness ?? null
 
   const isDocLike = session.mode === 'doc' || session.lang === 'markdown'
+  const showCodePane = tab === 'code' || (isXl && tab === 'split')
   const showPreview = tab === 'preview' || (isXl && tab === 'split' && isDocLike && splitRight === 'preview')
   const showBoard = tab === 'board' || (isXl && tab === 'split' && (!isDocLike || splitRight === 'board'))
+
+  const flashCodeToast = useCallback((msg: string) => {
+    setCodeToast(msg)
+    window.setTimeout(() => setCodeToast((prev) => (prev === msg ? '' : prev)), 2200)
+  }, [])
+
+  const handleImportCodeFile = useCallback(
+    async (file: File | undefined) => {
+      if (!file || readOnly) return
+      const res = await importCodeFile(session.doc, file)
+      if (!res.ok) {
+        flashCodeToast(res.error)
+        return
+      }
+      flashCodeToast(`已导入 ${res.fileName}（Ctrl+Z 可撤回）`)
+    },
+    [readOnly, session.doc, flashCodeToast],
+  )
 
   const updateIdentity = useCallback((nextName: string, nextColor: string) => {
     saveIdentity(nextName, nextColor)
     setIdentity((prev) => ({ ...prev, name: nextName, color: nextColor }))
   }, [])
 
-  // 首次同步完成后，根据房间实际 meta.mode 调整初始面板（被分享链接进入白板/文档房直接落到对应视图）
+  // 统计代码区批注数量，有批注时自动挂载覆盖层并展示显隐开关
+  useEffect(() => {
+    const sync = () => setCodeInkCount(codeShapes.size)
+    codeShapes.observe(sync)
+    sync()
+    return () => codeShapes.unobserve(sync)
+  }, [codeShapes])
+
+  // 切离代码区时自动退出代码批注画笔态
+  useEffect(() => {
+    if (!showCodePane && codeInkActive) setCodeInkActive(false)
+  }, [showCodePane, codeInkActive])
+
+  // 首次同步完成后，根据房间实际 meta.mode 调整初始面板
   useEffect(() => {
     if (!session.everSynced || appliedModeRef.current || manualTabRef.current) return
     appliedModeRef.current = true
@@ -151,13 +201,13 @@ function RoomWorkspace({
     return () => code.unobserve(sync)
   }, [code, showPreview])
 
-  // 调试用：只在 dev 下挂，方便脚本/控制台看真实同步状态
+  // 调试用：只在 dev 下挂
   useEffect(() => {
     if (!import.meta.env.DEV) return
     ;(window as unknown as { __ssRoom?: unknown }).__ssRoom = { doc: session.doc, awareness }
   }, [session.doc, awareness])
 
-  // 断线超过 1.5s 才提示，短暂抖动不闪；恢复连接立刻收起
+  // 断线超过 1.5s 才提示
   useEffect(() => {
     if (!session.everSynced || status === 'connected') {
       setOffline(false)
@@ -167,7 +217,7 @@ function RoomWorkspace({
     return () => window.clearTimeout(timer)
   }, [session.everSynced, status])
 
-  // 窗口缩窄后把当前 Tab 拉回该断点存在的项，避免主区空白
+  // 窗口缩窄后把当前 Tab 拉回该断点存在的项
   useEffect(() => {
     if (tab === 'notes' && isDesktop) setTab('code')
     if (tab === 'split' && !isXl) setTab('code')
@@ -191,7 +241,7 @@ function RoomWorkspace({
     return () => window.clearTimeout(timer)
   }, [awareness, tab, pan.x, pan.y])
 
-  // 跟随模式：同步被跟随者的 Tab 与画板平移；若对方离开则自动退出跟随
+  // 跟随模式
   const followedPeer = useMemo(
     () => (followingId !== null ? (peers.find((p) => p.clientId === followingId) ?? null) : null),
     [peers, followingId],
@@ -242,19 +292,42 @@ function RoomWorkspace({
     setFollowingId((prev) => (prev === clientId ? null : clientId))
   }, [])
 
+  const handleCodeInkWheel = useCallback((deltaX: number, deltaY: number) => {
+    const scroller = codeScrollerRef.current
+    if (!scroller) return
+    scroller.scrollLeft += deltaX
+    scroller.scrollTop += deltaY
+  }, [])
+
   if (session.roomFull) {
     return <RoomFullView roomId={roomId} onRetry={session.retryConnect} />
   }
 
-  const activeScope: UndoScope = tab === 'board' ? 'board' : tab === 'notes' ? 'notes' : 'code'
+  const activeScope: UndoScope = codeInkActive
+    ? 'codeInk'
+    : tab === 'board'
+      ? 'board'
+      : tab === 'notes'
+        ? 'notes'
+        : 'code'
   const activeUndoManager =
-    activeScope === 'board'
-      ? session.boardUndo
-      : activeScope === 'notes'
-        ? session.notesUndo
-        : session.codeUndo
+    activeScope === 'codeInk'
+      ? session.codeInkUndo
+      : activeScope === 'board'
+        ? session.boardUndo
+        : activeScope === 'notes'
+          ? session.notesUndo
+          : session.codeUndo
   const activeUndoLabel =
-    activeScope === 'board' ? '画板' : activeScope === 'notes' ? '笔记' : isDocLike ? '文档' : '代码'
+    activeScope === 'codeInk'
+      ? '代码批注'
+      : activeScope === 'board'
+        ? '画板'
+        : activeScope === 'notes'
+          ? '笔记'
+          : isDocLike
+            ? '文档'
+            : '代码'
 
   const tabs: Array<{ key: Tab; label: string; icon: typeof Code2; show: string }> = [
     { key: 'code', label: isDocLike ? '文档' : '代码', icon: isDocLike ? FileText : Code2, show: 'flex' },
@@ -264,8 +337,22 @@ function RoomWorkspace({
     { key: 'split', label: '分屏', icon: Columns2, show: 'hidden xl:flex' },
   ]
 
+  const mountCodeInk = codeInkActive || codeInkCount > 0
+
   return (
     <main className="flex h-dvh flex-col overflow-hidden bg-ink">
+      <input
+        ref={codeFileInputRef}
+        type="file"
+        accept={CODE_FILE_ACCEPT}
+        className="hidden"
+        onChange={(event) => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          void handleImportCodeFile(file)
+        }}
+      />
+
       <RoomHeader
         roomId={roomId}
         doc={session.doc}
@@ -338,36 +425,110 @@ function RoomWorkspace({
               </button>
             ))}
 
-            {isXl && tab === 'split' && isDocLike && (
-              <div className="ml-auto flex items-center gap-0.5 rounded-lg bg-panel p-0.5 text-[11px]">
+            {/* 代码/文档区专属快捷工具：导入本地代码 + 代码画笔批注开关 */}
+            <div className="ml-auto flex items-center gap-1.5">
+              {showCodePane && !readOnly && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => codeFileInputRef.current?.click()}
+                    className="flex h-7 items-center gap-1 rounded-md border border-line/80 px-2 text-xs text-fg-dim transition-colors hover:border-fg-faint/50 hover:text-fg"
+                    title="导入本地代码 / Markdown / 文本文件（也可直接拖进编辑区）"
+                  >
+                    <FileUp className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">导入代码</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCodeInkActive((prev) => {
+                        const next = !prev
+                        if (next) setCodeInkVisible(true)
+                        return next
+                      })
+                    }}
+                    aria-pressed={codeInkActive}
+                    className={`flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors ${
+                      codeInkActive
+                        ? 'border-accent/60 bg-accent/20 text-accent'
+                        : 'border-line/80 text-fg-dim hover:border-fg-faint/50 hover:text-fg'
+                    }`}
+                    title="在代码上直接使用画笔/箭头/激光笔批注（两端同步）"
+                  >
+                    <Highlighter className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">{codeInkActive ? '批注中' : '画笔批注'}</span>
+                    {codeInkCount > 0 && (
+                      <span className="rounded bg-panel-2 px-1 font-mono text-[10px] text-fg-dim">
+                        {codeInkCount}
+                      </span>
+                    )}
+                  </button>
+                </>
+              )}
+
+              {showCodePane && codeInkCount > 0 && (
                 <button
                   type="button"
-                  onClick={() => setSplitRight('preview')}
-                  className={`rounded-md px-2 py-0.5 ${
-                    splitRight === 'preview' ? 'bg-panel-2 text-fg' : 'text-fg-faint hover:text-fg-dim'
-                  }`}
+                  onClick={() => setCodeInkVisible((v) => !v)}
+                  className="grid h-7 w-7 place-items-center rounded-md text-fg-faint hover:bg-panel-2 hover:text-fg"
+                  title={codeInkVisible ? '暂时隐藏代码批注' : '显示代码批注'}
+                  aria-label={codeInkVisible ? '隐藏代码批注' : '显示代码批注'}
                 >
-                  右侧预览
+                  {codeInkVisible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setSplitRight('board')}
-                  className={`rounded-md px-2 py-0.5 ${
-                    splitRight === 'board' ? 'bg-panel-2 text-fg' : 'text-fg-faint hover:text-fg-dim'
-                  }`}
-                >
-                  右侧画板
-                </button>
-              </div>
-            )}
+              )}
+
+              {isXl && tab === 'split' && isDocLike && (
+                <div className="flex items-center gap-0.5 rounded-lg bg-panel p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setSplitRight('preview')}
+                    className={`rounded-md px-2 py-0.5 ${
+                      splitRight === 'preview' ? 'bg-panel-2 text-fg' : 'text-fg-faint hover:text-fg-dim'
+                    }`}
+                  >
+                    右侧预览
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSplitRight('board')}
+                    className={`rounded-md px-2 py-0.5 ${
+                      splitRight === 'board' ? 'bg-panel-2 text-fg' : 'text-fg-faint hover:text-fg-dim'
+                    }`}
+                  >
+                    右侧画板
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="relative min-h-0 flex-1">
-            {/* 主编辑器常驻，切 Tab / 分屏只改显隐和宽度，避免重建丢光标 */}
+            {/* 主编辑器常驻，叠加透明批注画笔层并支持拖放代码文件导入 */}
             <div
               className={`absolute inset-y-0 left-0 ${
                 isXl && tab === 'split' ? 'w-1/2' : 'w-full'
-              } ${tab === 'code' || (isXl && tab === 'split') ? '' : 'hidden'}`}
+              } ${showCodePane ? '' : 'hidden'}`}
+              onDragOver={(event) => {
+                if (readOnly || codeInkActive) return
+                if (!event.dataTransfer.types.includes('Files')) return
+                event.preventDefault()
+                event.dataTransfer.dropEffect = 'copy'
+                if (!codeDragOver) setCodeDragOver(true)
+              }}
+              onDragLeave={(event) => {
+                if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+                setCodeDragOver(false)
+              }}
+              onDrop={(event) => {
+                setCodeDragOver(false)
+                if (readOnly || codeInkActive) return
+                const file = event.dataTransfer.files[0]
+                if (!file || file.type.startsWith('image/')) return
+                event.preventDefault()
+                void handleImportCodeFile(file)
+              }}
             >
               {awareness && session.everSynced ? (
                 <CodeEditor
@@ -376,11 +537,50 @@ function RoomWorkspace({
                   undoManager={session.codeUndo}
                   language={session.lang}
                   readOnly={readOnly}
-                  placeholderText={isDocLike ? '用 Markdown 记录思路、提纲或题解…' : '开始写代码'}
+                  placeholderText={
+                    isDocLike
+                      ? '开始写 Markdown，或点右上角「导入代码」 / 拖入文件…'
+                      : '开始写代码，或点右上角「导入代码」 / 拖入本地代码文件…'
+                  }
                   onCursor={(line, column) => setCursor({ line, column })}
+                  onScroll={(left, top) => setCodeScroll({ left, top })}
+                  scrollContainerRef={codeScrollerRef}
                 />
               ) : (
                 <div className="grid h-full place-items-center text-xs text-fg-faint">连接中…</div>
+              )}
+
+              {/* 代码区融合透明批注层（有批注或开启批注画笔时按需加载） */}
+              {mountCodeInk && (
+                <Suspense fallback={null}>
+                  <CodeInkOverlay
+                    ydoc={session.doc}
+                    userId={identity.id}
+                    undoManager={session.codeInkUndo}
+                    undoState={session.undoStates.codeInk}
+                    awareness={awareness}
+                    active={codeInkActive}
+                    visible={codeInkVisible}
+                    readOnly={readOnly}
+                    scroll={codeScroll}
+                    onScrollWheel={handleCodeInkWheel}
+                    onClose={() => setCodeInkActive(false)}
+                  />
+                </Suspense>
+              )}
+
+              {codeDragOver && !readOnly && (
+                <div className="pointer-events-none absolute inset-3 z-20 grid place-items-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-[1px]">
+                  <span className="rounded-lg bg-panel/90 px-3 py-1.5 text-xs text-fg">
+                    松手导入本地代码文件并自动识别语言
+                  </span>
+                </div>
+              )}
+
+              {codeToast && (
+                <div className="pointer-events-none absolute bottom-4 left-1/2 z-20 -translate-x-1/2 rounded-lg border border-line bg-panel/95 px-3 py-1.5 text-xs text-fg-dim shadow-xl backdrop-blur">
+                  {codeToast}
+                </div>
               )}
             </div>
 
@@ -424,6 +624,7 @@ function RoomWorkspace({
                       ydoc={session.doc}
                       userId={identity.id}
                       undoManager={session.boardUndo}
+                      undoState={session.undoStates.board}
                       awareness={awareness}
                       readOnly={readOnly}
                       pan={pan}

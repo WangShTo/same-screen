@@ -29,11 +29,12 @@
 | 模块 | 实现与特点 |
 | --- | --- |
 | **三模式建房** | 首页一键选 `代码 / 文档 / 白板`；支持粘贴完整房间链接自动提码，粘贴 `?view=1` 只读链接自动切换为「旁观」入口 |
-| **代码与 Markdown 协同** | CodeMirror 6 + `Y.Text`（禁用 `basicSetup` 防抢撤销）；支持 `Java / Python / JavaScript / Markdown / 纯文本` 全员同步切换；零依赖安全 React `MarkdownPreview`（无 `dangerouslySetInnerHTML`）+ 宽屏分屏右侧切换预览/画板 |
+| **代码与 Markdown 协同** | CodeMirror 6 + `Y.Text`（禁用 `basicSetup` 防抢撤销），新建房间默认空白；支持「导入代码」与拖放本地代码文件自动识别语言（单事务可撤）；支持 `Java / Python / JavaScript / Markdown / 纯文本` 全员同步切换；零依赖安全 React `MarkdownPreview`（无 `dangerouslySetInnerHTML`）+ 宽屏分屏右侧切换预览/画板 |
+| **代码区融合画笔批注** | 在代码/文档界面点击「画笔批注」，可直接在代码上方使用画笔、箭头、框选、激光笔与橡皮；笔迹存在独立 `Y.Map('codeShapes')` 并随代码滚动锚定行位置，批注时滚轮穿透滚动代码，支持独立撤销、一键显隐与回放同步复现 |
 | **共享笔记** | 左侧可折叠笔记栏（移动端独立「笔记」Tab，全局单实例），采用无补全 Markdown 模式，写中文不再乱弹 JS 补全 |
-| **自研 Konva 批注画板** | 笔 / 矩形 / 箭头 / 文字 / **激光笔** / 智能橡皮；支持 **`Ctrl+V` 粘贴截图、工具栏选图与桌面拖放图片**作为底层参考图（客户端 WebP/JPEG 压缩 ≤ 72 KB，单房最多 3 张；橡皮拖拽优先擦批注不误删底图）；支持空格/中键/手机双指平移、两步确认一键清板（单事务可撤） |
+| **自研 Konva 批注画板** | 工具栏采用「图形 ▾」下拉菜单（8 种图形：矩形 / 圆角矩形 / 椭圆 / 菱形 / 三角形 / 直线 / 箭头 / 双向箭头，Shift 锁比例）与「颜色 ▾」下拉菜单（12 预设色 + 自定义取色器），并置顶「撤销 / 重做」按钮；支持 **`Ctrl+V` 粘贴、工具栏选图与桌面拖放图片**，导入后像 Office 一样自动进入选择态支持自由拖动、8 点缩放与切换 **直角 / 圆角 / 椭圆 / 菱形** 裁剪形状 |
 | **激光笔 & 跟随视角** | 激光笔（`L` 键）纯走 Awareness + 独立顶层 `<canvas>` 60fps 渐隐，零存储、不污染撤销栈；点击顶部他人头像进入「跟随视角（Follow）」同步 Tab 与画板平移，手动操作自动退出 |
-| **三区独立撤销** | 代码、笔记、画板分别持有独立 `Y.UndoManager`（仅追踪本机 `LOCAL_ORIGIN`），画板撤销绝不会误撤代码或别人输入 |
+| **四区独立撤销** | 代码、代码批注、笔记、画板分别持有独立 `Y.UndoManager`（仅追踪本机 `LOCAL_ORIGIN`），各区撤销互不干扰且只撤自己的操作 |
 | **房内改名 & 移动适配** | 点击自己头像通过 `IdentityPopover` 随时改昵称/颜色，仅刷 Awareness 不断开 WebSocket；移动端顶栏展示在线人数角标与成员浮层，全页 390px 零横向溢出 |
 | **只读旁观（服务端防篡改）** | 分享弹层一键切换「协作链接 / 只读旁观（`?view=1`）」与二维码；服务端重写 `y-partyserver` 的 `isReadOnly(connection)` 在协议层丢弃只读写入，跨 DO 休眠生效 |
 | **时间轴过程回放** | 顶栏直达 `/room/:code/replay`；`ReplayPlayer` 预解码并增量推进，兼容三模式、Markdown 预览、底图画板拖动与压实快照；时间轴上方展示 64 格活跃密度热力条，支持一键「分享回放」与 `Space / ← / →` 快捷键 |
@@ -94,8 +95,8 @@ src/
   pages/        Landing（三模式建房/只读链识别）、Room、Replay（热力时间轴/回放分享）
   features/
     room/       mode · useRoomSession（三撤销栈/满员识别）· RoomHeader / RoomFooter / NotesPanel / SharePopover / IdentityPopover / StatusDot
-    editor/     CodeEditor · extensions（按需语言块 + 零依赖 Markdown 高亮）· MarkdownPreview · theme · starter · useSeedStarter
-    canvas/     Whiteboard（贴图/激光笔/双指平移/智能橡皮）· ShapeNode · CanvasToolbar · imagePaste · exportPng · store · types
+    editor/     CodeEditor · importCode（本地代码导入）· extensions（按需语言块 + 零依赖 Markdown 高亮）· MarkdownPreview · theme · useSeedStarter
+    canvas/     Whiteboard（8图形/选择缩放/图片裁剪/激光笔/双指平移）· CodeInkOverlay（代码区画笔批注）· ShapeNode · CanvasToolbar · imagePaste · exportPng · store · types
     presence/   usePresence（在线成员与只读标记，浅比较防高频重渲染）
     timer/      useTimer · TimerControl
     replay/     api · frameAt（ReplayPlayer + 活跃度分桶）· ReplayCode · ReplayCanvas
@@ -128,7 +129,7 @@ scripts/
 
 1. 不做在线代码运行与音视频通话（保持轻量化，语音配合会议软件使用）。
 2. 不做账号登录与云端房间目录（靠单链接与 JSON 导入导出流转；闲置 7 天自动回收）。
-3. 画板定位为讲解批注而非矢量设计工具，不做多选/编组/自由缩放，底图最多 3 张（单图 ≤ 72 KB）。
+3. 画板定位为讲解批注而非全能矢量设计工具，支持基础图元与图片自由拖动、缩放及 4 种裁剪形状，底图最多 3 张（单图 ≤ 72 KB）。
 4. 回放日志保留最近 4000 条 update 与 20 个关键帧；闲置 24 小时压实为最终快照，闲置 7 天整房清理。
 
 ## 简历参考要点
