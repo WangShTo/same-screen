@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
-import { ArrowLeft, Pause, Play } from 'lucide-react'
+import { ArrowLeft, Check, Copy, Pause, Play, Plus } from 'lucide-react'
+import { copyText } from '@/lib/env'
 import { isValidRoomCode } from '@/lib/roomCode'
 import { MarkdownPreview } from '@/features/editor/MarkdownPreview'
 import { fetchReplayLog, formatClock, type ReplayLog } from '@/features/replay/api'
@@ -25,6 +26,7 @@ export default function Replay() {
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1)
   const [tab, setTab] = useState<ReplayTab>('code')
+  const [copied, setCopied] = useState(false)
   const tabInitRef = useRef(false)
 
   useEffect(() => {
@@ -173,19 +175,48 @@ export default function Replay() {
         </span>
 
         {!empty && (
-          <div className="ml-auto flex items-center gap-1">
-            {replayTabs.map(({ key, label }) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setTab(key)}
-                className={`rounded-md px-2.5 py-1 text-xs ${
-                  tab === key ? 'bg-panel-2 text-fg' : 'text-fg-dim hover:text-fg'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="ml-auto flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
+              {replayTabs.map(({ key, label }) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setTab(key)}
+                  className={`rounded-md px-2.5 py-1 text-xs ${
+                    tab === key ? 'bg-panel-2 text-fg' : 'text-fg-dim hover:text-fg'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <span className="hidden h-4 w-px bg-line sm:block" />
+
+            <button
+              type="button"
+              onClick={() => {
+                void copyText(window.location.href).then((ok) => {
+                  if (!ok) return
+                  setCopied(true)
+                  window.setTimeout(() => setCopied(false), 1600)
+                })
+              }}
+              className="flex h-7 items-center gap-1 rounded-md border border-line px-2 text-xs text-fg-dim transition-colors hover:border-fg-faint/50 hover:text-fg"
+              title="复制回放链接发给别人复盘"
+            >
+              {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">{copied ? '已复制' : '分享回放'}</span>
+            </button>
+
+            <Link
+              to="/"
+              className="hidden h-7 items-center gap-1 rounded-md border border-line px-2 text-xs text-fg-faint transition-colors hover:border-fg-faint/50 hover:text-fg md:flex"
+              title="免费开一个新房间"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新建房间
+            </Link>
           </div>
         )}
       </header>

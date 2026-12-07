@@ -1,101 +1,81 @@
 # 同屏 · same-screen
 
-一个链接，两个人远程讲代码：一起改代码、顺手画图、计时，讲完能导出和回放。
+**零登录、单链接、即开即讲、讲完能复盘**的实时轻协作讲解空间：代码 / Markdown 协同、贴图圈画白板、激光笔、跟随视角、同步计时、服务端强制只读旁观与时间轴过程回放。
 
-作品集项目，7 天 MVP。当前进度：**Day 0–7 MVP 及优化收口全部完成**（详见下方「进度」），可在本地跑通，部署需要你自己的 Cloudflare 账号。
+当前版本：**V2（`0.2.0`）** —— 已完成安全/无损压缩/生命周期加固与方向 A 破圈升级，并在本地 Worker + Microsoft Edge 多隔离上下文下跑通全链路，部署仅需你自己的 Cloudflare 账号。
 
-![首页](docs/shots/day4-landing.png)
+![首页](docs/shots/v2-landing.png)
 
-## 现在能做什么
+## 为什么做同屏（与成熟白板/文档的区别）
 
-| 能 | 说明 |
+如果你需要画几百个节点的复杂架构图或长期沉淀团队知识库，直接用 Excalidraw、tldraw、Miro 或飞书。**同屏不与重型套件硬碰硬**，只切一个高频轻场景——**「临时把一件事讲清楚」**（技术面试、远程讲题/408/数学、报错截图会诊、UI/架构评审）：
+
+1. **3 秒开讲，用完即走**：零登录、无空间权限配置，发一个 6 位房码或二维码即进房；闲置 24 小时自动压实回放碎片，闲置 7 天自动整房回收。
+2. **讲解闭环一体化**：代码 / Markdown 实时预览 + 粘贴/拖入截图直接圈画 + 激光笔渐隐尾迹 + 点击头像一键跟随视角 + 同步倒计时 + 协议层防篡改只读旁观链接（`?view=1`）。
+3. **原生时间轴过程回放**：不只是保存“最终静态结果”，而是基于同一份 Yjs CRDT 事件流按 `1x / 2x / 4x` 复盘整个推导与圈画过程，并附带 64 格活跃密度热力条。
+
+## 界面实景（Edge 实测截图）
+
+| 宽屏文档 + Markdown 实时预览分屏 | 拖入截图批注 + 激光笔 + 同步计时 |
 | --- | --- |
-| 进首页 | 填昵称、换颜色、创建房间跳 `/room/:code` |
-| 用房间码加入 | 6 位码校验（去掉了容易看错的 `0/1/i/l/o`）；支持直接粘贴完整房间链接自动提码，加入者不再误触发种骨架 |
-| 两人同房写代码 | CodeMirror 6 + `Y.Text`，A 打字 B 立刻看到；Java / Python / JavaScript 切换两端同步 |
-| 共享笔记 | 左侧面板也是 CodeMirror，同样走 Yjs；移动端提供独立「笔记」Tab，且全局单实例防冲突 |
-| 在线成员 | Awareness 里的昵称/颜色，顶栏头像最多 3 个 + `+N` |
-| 连接状态 | 顶栏与底部都显示真实状态（连接中 / 已连接 / 已断开），断线超 1.5 秒顶部滑出黄条提示，重连自愈 |
-| 撤销重做 | `Y.UndoManager` 只撤自己的操作，底部按钮按栈深度启用 |
-| 首次进房有骨架 | 创建房间的人在首次同步完成后写一次默认模板（`code` 为空且未种过时才写），后来的人不会重复种 |
-| 画板 | Konva 自研：笔 / 矩形 / 箭头 / 文字 / 橡皮、5 色 3 线宽；支持网格背景、空格+左键/中键平移与回原点、移动端 5 色展开浮条、`React.memo` 缓存、12px 橡皮命中容差 |
-| 画板快捷键 | `B` 笔 · `R` 矩形 · `A` 箭头 · `T` 文字 · `E` 橡皮；`Ctrl+Z` / `Ctrl+Shift+Z` 只撤自己的 |
-| 画板多人光标 | 对方指针在画板上带昵称和颜色，走 Awareness，不进文档；抬笔保持可见，离开画板或切出 Tab 才清空 |
-| 宽屏分屏 | `>=1280px` 支持左代码、右画板 50/50 并排，切换不丢编辑器光标 |
-| 计时器 | 45 / 60 分钟，开始 / 暂停 / 重置；只同步 `timerEndsAt`，归零显示「时间到」并可一键重计 |
-| 导出 | 顶栏「导出」→ Markdown / 源代码 / 纯文本 / JSON / 画板 PNG；支持系统「另存为」自选路径，浏览器不支持时退化为下载 |
-| 分享 | 顶栏「分享」弹层含 6 位码 + 二维码（`qrcode.react`）+ 一键复制链接，`/r/:code` 短链跳转 |
-| 回放 | 顶栏直达 `/room/:code/replay`；`ReplayPlayer` 预解码 base64 并增量推进（仅往回 seek 从快照重建）；支持代码 / 画板 / 笔记 3 Tab 与 `Space` / `←` / `→` 快捷键；服务端按 key 增量 + 128-key 分批落盘 |
-| 首屏拆包 | `Room` / `Replay` / `Whiteboard` 按需 `React.lazy`，首页 JS 从 ~1.34 MB 降至 324 kB（gzip 103 kB） |
-| 错码兜底 | 房间码不合法时给提示页，不是白屏 |
+| ![文档分屏](docs/shots/v2-doc-split.png) | ![画板批注](docs/shots/v2-board-annotate.png) |
 
-**还不能**：两台真实设备（一真机一电脑）交叉验证、真机触屏画板的精修手感、正式 Cloudflare 账号部署（见「部署」）。
-
-## 截图
-
-| 房间（两人在线） | 画板回放 |
+| 过程回放 + 64 格活跃密度热力条 | 移动端（390px）画板 |
 | --- | --- |
-| ![房间](docs/shots/day7-two-clients.png) | ![回放](docs/shots/day5-replay-end.png) |
+| ![过程回放](docs/shots/v2-replay-heatmap.png) | ![手机画板](docs/shots/day6-room-mobile-board.png) |
 
-| 200 图元性能测试 | 手机画板 |
+## 核心能力
+
+| 模块 | 实现与特点 |
 | --- | --- |
-| ![性能](docs/shots/day7-perf-200.png) | ![手机](docs/shots/day6-room-mobile-board.png) |
+| **三模式建房** | 首页一键选 `代码 / 文档 / 白板`；支持粘贴完整房间链接自动提码，粘贴 `?view=1` 只读链接自动切换为「旁观」入口 |
+| **代码与 Markdown 协同** | CodeMirror 6 + `Y.Text`（禁用 `basicSetup` 防抢撤销）；支持 `Java / Python / JavaScript / Markdown / 纯文本` 全员同步切换；零依赖安全 React `MarkdownPreview`（无 `dangerouslySetInnerHTML`）+ 宽屏分屏右侧切换预览/画板 |
+| **共享笔记** | 左侧可折叠笔记栏（移动端独立「笔记」Tab，全局单实例），采用无补全 Markdown 模式，写中文不再乱弹 JS 补全 |
+| **自研 Konva 批注画板** | 笔 / 矩形 / 箭头 / 文字 / **激光笔** / 智能橡皮；支持 **`Ctrl+V` 粘贴截图、工具栏选图与桌面拖放图片**作为底层参考图（客户端 WebP/JPEG 压缩 ≤ 72 KB，单房最多 3 张；橡皮拖拽优先擦批注不误删底图）；支持空格/中键/手机双指平移、两步确认一键清板（单事务可撤） |
+| **激光笔 & 跟随视角** | 激光笔（`L` 键）纯走 Awareness + 独立顶层 `<canvas>` 60fps 渐隐，零存储、不污染撤销栈；点击顶部他人头像进入「跟随视角（Follow）」同步 Tab 与画板平移，手动操作自动退出 |
+| **三区独立撤销** | 代码、笔记、画板分别持有独立 `Y.UndoManager`（仅追踪本机 `LOCAL_ORIGIN`），画板撤销绝不会误撤代码或别人输入 |
+| **房内改名 & 移动适配** | 点击自己头像通过 `IdentityPopover` 随时改昵称/颜色，仅刷 Awareness 不断开 WebSocket；移动端顶栏展示在线人数角标与成员浮层，全页 390px 零横向溢出 |
+| **只读旁观（服务端防篡改）** | 分享弹层一键切换「协作链接 / 只读旁观（`?view=1`）」与二维码；服务端重写 `y-partyserver` 的 `isReadOnly(connection)` 在协议层丢弃只读写入，跨 DO 休眠生效 |
+| **时间轴过程回放** | 顶栏直达 `/room/:code/replay`；`ReplayPlayer` 预解码并增量推进，兼容三模式、Markdown 预览、底图画板拖动与压实快照；时间轴上方展示 64 格活跃密度热力条，支持一键「分享回放」与 `Space / ← / →` 快捷键 |
+| **导入导出** | 任意 Tab 均可离屏导出**深色网格底 + 全图元包围盒 2x 清晰 PNG**；同时支持 Markdown / 源文件 / 纯文本 / JSON 导出，并支持**导入 JSON 一键恢复历史房间**（单事务可撤） |
+| **高可用与存储治理** | 入口拦截非法房码（HTTP 400）；单房 20 连接上限（满员明确提示与重试）；单消息 512 KiB 上限；开启 DO WebSocket Hibernation；主文档与日志原生 `CompressionStream('gzip')` 无损压缩 + 64 KiB 分块落盘（实测典型文档压缩率超 90%），末人离线强刷、24h 压实、7d 自动回收 |
 
 ## 技术栈
 
 | 层 | 选择 |
 | --- | --- |
-| 前端 | React 19 · TypeScript（strict）· Vite 8 · Tailwind v4 |
-| 路由 | React Router 8 |
-| UI 状态 | Zustand（只放当前工具/颜色/Tab，不放共享数据） |
-| 代码编辑 | CodeMirror 6 + `y-codemirror.next` |
-| 画板 | Konva + react-konva |
-| 共享数据 | Yjs（`code` / `notes` / `shapes` / `meta`） |
-| 实时服务 | Cloudflare Workers + Durable Object（`partyserver` + `y-partyserver`） |
-| 部署 | 单个 Worker 同时供前端静态资源和 WebSocket（同域，免 CORS） |
+| 前端 | React 19 · TypeScript（strict，零 `any`）· Vite 8 · Tailwind v4（CSS-first） |
+| 路由与 UI 态 | React Router 8 · Zustand（仅放本地工具/颜色/线宽，共享状态不入 Zustand） |
+| 编辑与画板 | CodeMirror 6 + `y-codemirror.next` · Konva + `react-konva` · 独立顶层 `<canvas>`（激光笔） |
+| 协同协议 | Yjs（`code` / `notes` / `shapes` / `meta`）+ `y-protocols/awareness`（50ms 节流） |
+| 边缘服务端 | Cloudflare Workers + Durable Object（`partyserver` + `y-partyserver`），启用 Hibernation |
+| 部署形态 | 单个 Worker 同时提供静态资源与 WebSocket（同域免 CORS，零外置数据库） |
 
-> PartyKit 托管平台已于 2026-10-23 关停，本项目用的是它的继任者 PartyServer，部署走 `wrangler`。
+> PartyKit 托管平台已于 2026-10-23 关停，本项目采用其继任者 **PartyServer**，部署走 `wrangler`。
 
 ## 本地启动
 
 ```bash
-npm install --legacy-peer-deps   # 前端 + worker 一次装完
-npm run dev                      # 前端 http://localhost:5173
-npm run worker                   # 另开一个终端：实时服务 http://127.0.0.1:8787
+npm install --legacy-peer-deps   # 前端 + Worker 一次装完
+npm run dev                      # 前端 http://localhost:5173（自动代理 /parties 到 8787）
+npm run worker                   # 另开终端：实时服务 http://127.0.0.1:8787
 ```
 
-`npm run dev` 会把 `/parties` 代理到 8787（含 WebSocket），所以前端只认 5173 一个地址。
-
-其它命令：
+常用脚本：
 
 ```bash
-npm run typecheck   # 三个 tsconfig 全过才算过（app / vite 配置 / worker）
+npm run typecheck   # 三个 tsconfig 全检（src / vite 配置 / worker）
 npm run build       # typecheck + vite build → dist/
-npm run smoke       # 房间协议冒烟：双向同步 + 后进拉历史 + 断线重连
-npm run deploy      # wrangler deploy（前端和实时服务一起发）
+npm run smoke       # 房间协议冒烟（默认连 smk234：双向同步 / 后进拉历史 / 断线重连）
+npm run deploy      # 构建并部署至 Cloudflare Workers（前端与实时服务一体发布）
 ```
 
-`npm run smoke` 要先起 `npm run worker`，默认连 `ws://127.0.0.1:8787/parties/main/smoke01`，可用 `ROOM_WS=` 换地址（例如 `ws://localhost:5173/parties/main/x` 走 Vite 代理）。
+`npm run smoke` 需先启动 `npm run worker`，默认连接 `ws://127.0.0.1:8787/parties/main/smk234`（需为合法 6 位房间码），可用 `ROOM_WS=` 覆盖地址。
 
-### 为什么用 npm 而不是 pnpm
+### 环境说明
 
-这台机器的 pnpm 12.5.1 在下载大二进制（workerd / rolldown / typescript 原生包）时稳定崩 `thread 'tokio-rt-worker' has overflowed its stack`，分批装也崩。项目本身没有 monorepo 需求，npm 足够。
-
-### 关于 `scripts/exec-shim.cjs`
-
-只给「被沙箱限制了子进程管道的环境」用，比如本机的 AI agent 会话：Vite 在 Windows 上会 `exec("net use")` 探测网络盘，被拦就抛 `spawn EPERM`。手动使用时：
-
-```bash
-NODE_OPTIONS="--require ./scripts/exec-shim.cjs" npx vite --port 5173
-```
-
-普通开发机不需要它，`npm run dev` 也不引用它。
-
-同一类问题：agent 沙箱里 `wrangler dev` 起不来时会报 `CreateDirectory: #5 拒绝访问; path = miniflare-email-store`，因为 workerd 在会话临时目录建不了子目录。把 `TEMP`/`TMP` 指到工作区内即可（普通终端不需要）：
-
-```bash
-mkdir -p .tmp && TEMP="$PWD/.tmp" TMP="$PWD/.tmp" npm run worker
-```
+- **包管理使用 npm**：本机 pnpm 12 在下载 `workerd` / `rolldown` 原生二进制时会触发 tokio 栈溢出，故统一使用 npm。
+- **`scripts/exec-shim.cjs`**：仅用于受限沙箱环境（如 AI Agent 会话）绕过 Windows 下 Vite 探测网络盘的 `spawn EPERM`；普通终端无需配置。同理，沙箱内运行 `wrangler dev` 如遇临时目录权限报错，可将 `TEMP`/`TMP` 与 `--persist-to` 指向工作区内 `.tmp`（普通终端不需要）。
 
 ## 部署
 
@@ -104,96 +84,59 @@ npx wrangler login     # 浏览器授权一次
 npm run deploy         # 产出 https://same-screen.<你的子域>.workers.dev
 ```
 
-`wrangler.jsonc` 已经把三件事配好了：Worker 入口、`Main` Durable Object 绑定（`Room` 类）、`dist/` 作为静态资源并开启 SPA 回落。
+`wrangler.jsonc` 已配齐 Worker 入口、`Main` Durable Object 绑定（SQLite 迁移）与 `dist/` SPA 静态资源回落。国内访问建议在 Cloudflare 控制台为 Worker 绑定自定义域名。
 
-**已验证**：`wrangler deploy --temporary`（不登录、临时预览账号）发过两次，都成功——2026-11-24 这次 3 个静态资源 321 KiB（gzip 66.5 KiB）、Worker 启动 6 ms，返回 `https://same-screen.<临时子域>.workers.dev`。
-
-**未验证**：正式 `wrangler login` + `npm run deploy`（需要你自己的 Cloudflare 账号）。另外这台机器上 `*.workers.dev` 的 DNS 被解析到了错误 IP（这次是 `157.240.10.32`，上一次 `31.13.85.2`）、TCP 连接超时，**公网可访问性没法在本机确认**；国内环境建议部署后绑自定义域名再验，不要以 workers.dev 直连为准。
-
-## 目录
+## 目录结构
 
 ```text
 src/
-  app/          router（路由级 lazy 拆包）、全局样式
-  pages/        Landing、Room、Replay
+  app/          router（路由级 lazy 拆包、/r/:id 保参跳转）、全局样式
+  pages/        Landing（三模式建房/只读链识别）、Room、Replay（热力时间轴/回放分享）
   features/
-    room/       useRoomSession（连接、语言、撤销栈）· RoomHeader / RoomFooter / NotesPanel / SharePopover / StatusDot
-    editor/     CodeMirror 扩展、主题、语言、默认骨架、useSeedStarter
-    canvas/     Whiteboard（绘制/橡皮/平移/多人光标）、ShapeNode、工具栏、快照
-    presence/   usePresence（在线成员）
-    timer/      useTimer、TimerControl
-    replay/     fetchReplayLog、ReplayPlayer（增量重放）、ReplayCode、ReplayCanvas
-    export/     四种格式、另存为/降级下载
-  lib/          id、identity、roomCode、env、ydoc（Y.Doc + UndoManager）、provider（YProvider）、useMediaQuery
-  components/   Button 等基础组件
+    room/       mode · useRoomSession（三撤销栈/满员识别）· RoomHeader / RoomFooter / NotesPanel / SharePopover / IdentityPopover / StatusDot
+    editor/     CodeEditor · extensions（按需语言块 + 零依赖 Markdown 高亮）· MarkdownPreview · theme · starter · useSeedStarter
+    canvas/     Whiteboard（贴图/激光笔/双指平移/智能橡皮）· ShapeNode · CanvasToolbar · imagePaste · exportPng · store · types
+    presence/   usePresence（在线成员与只读标记，浅比较防高频重渲染）
+    timer/      useTimer · TimerControl
+    replay/     api · frameAt（ReplayPlayer + 活跃度分桶）· ReplayCode · ReplayCanvas
+    export/     ExportMenu · formats · importJson · save
+  lib/          id · identity · roomCode · env · ydoc（三独立 UndoManager）· provider · useMediaQuery
+  components/   Button · ErrorBoundary
 worker/
-  index.ts      入口：/parties 交给 PartyServer，其余交给静态资源
-  Room.ts       Durable Object：Yjs 副本 + update 日志 + 关键帧 + /replay 接口
+  index.ts      入口：前置校验 6 位合法房间码，/parties 交给 PartyServer，其余走 ASSETS
+  Room.ts       Durable Object：Hibernation、20 连接/512 KiB 防护、gzip 分块落盘、?view=1 只读拦截、24h 压实 / 7d 清理、/replay 与 /stats
+  codec.ts      Web 原生 CompressionStream('gzip') 无损编解码工具
 docs/
-  LOG.md        每天做了什么 / 已验证 / 未验证
-  REFERENCE.md  同类项目调研与取舍
-  shots/        截图
+  LOG.md        完整开发日志（做了什么 / 已验证 / 未验证）
+  REFERENCE.md  同类项目调研与架构取舍
+  shots/        实测截图
 scripts/
-  smoke-room.mjs  房间协议冒烟（双向同步 / 拉历史 / 断线重连）
-  room-peek.mjs   裸 WebSocket 读房间真实内容
-  add-shape.mjs   塞一个外部图元（验撤销隔离）
-  seed-shapes.mjs 批量塞 N 个图元（性能测试）
-  exec-shim.cjs   沙箱环境专用补丁
+  smoke-room.mjs / room-peek.mjs / add-shape.mjs / seed-shapes.mjs / exec-shim.cjs
 ```
 
-## 架构
+## 架构概览
 
 ```text
-浏览器 A ─┐                    ┌─ Y.Doc（服务端权威副本）
-          ├─ WebSocket ─ Room ─┤   code / notes / shapes / meta
-浏览器 B ─┘   (Durable Object) └─ 更新日志（seq, t, update）→ 回放
-                    │
-                    └─ 静态资源：dist/ 由同一个 Worker 提供
+浏览器 A ─┐                    ┌─ Y.Doc（服务端权威副本，gzip + 64 KiB 分块落盘）
+          ├─ WebSocket ─ Room ─┤   code / notes / shapes(含压缩底图) / meta(一 key 一值)
+浏览器 B ─┘  (Durable Object)  ├─ Awareness（50ms 节流）：光标 / 激光笔 / 跟随视角
+旁观者 C ── (?view=1 只读) ────┼─ 增量回放日志 + 关键帧（落盘即清内存，24h 压实 / 7d 回收）
+                               └─ 静态资源：dist/ 由同一个 Worker 同域提供
 ```
 
-- 共享数据只有一份：Yjs 文档。React 不另外存一份，避免双份状态打架。
-- 画板同步的是图元（笔迹点集、矩形、箭头、文字），不同步像素。
-- 光标和在线状态走 Awareness，不进文档，也不落盘。
-- 计时器只存 `timerEndsAt`，不存倒计时。
-- 回放复用房间的只读渲染，不写第二套。
+## 已知边界
 
-## 已知限制
+1. 不做在线代码运行与音视频通话（保持轻量化，语音配合会议软件使用）。
+2. 不做账号登录与云端房间目录（靠单链接与 JSON 导入导出流转；闲置 7 天自动回收）。
+3. 画板定位为讲解批注而非矢量设计工具，不做多选/编组/自由缩放，底图最多 3 张（单图 ≤ 72 KB）。
+4. 回放日志保留最近 4000 条 update 与 20 个关键帧；闲置 24 小时压实为最终快照，闲置 7 天整房清理。
 
-1. 不能运行代码，只是共享编辑器。
-2. 不做视频/语音，讲的时候另开腾讯会议。
-3. 不做登录，昵称和颜色存在 localStorage，换浏览器就换身份。
-4. 房间不设权限，知道链接就能进。
-5. 画板没有选择/拖动/缩放，画错了用橡皮（整块删）。
-6. 移动端能画但不好画，画板不是为手指精修设计的。
-7. 房间数据靠 Durable Object 的 `onSave` 惰性落盘（debounce 2–10 秒）；开发时直接杀进程，最后几秒的改动会丢。正式 Worker 正常关闭时不受影响，但这一点没有做压力验证。
-8. 回放日志已改为按 key 增量 + 128-key 分批落盘（兼容旧单 key 迁移），仍保留最近 4000 条 update 与 20 个关键帧；超出后最旧的被丢弃，老房间的回放起点会落在第一条关键帧上。
+## 简历参考要点
 
-## 简历 bullet
-
-> **同屏 same-screen** — 一人一个链接的远程讲代码工具（React 19 + TypeScript + Yjs + Cloudflare Workers）
+> **同屏 same-screen** — 零登录、可回放的实时轻协作讲解空间（React 19 + TypeScript + Yjs + Konva + Cloudflare Workers/DO）
 >
-> - 实时协同：用 Yjs CRDT 做代码、笔记、画板图元的多人同步，`Y.Text` + CodeMirror 6 绑定，图元存在 `Y.Map` 里，光标走 Awareness，共享数据只有一份，不额外维护 React state；宽屏支持代码/画板分屏，切屏不丢光标。
-> - 服务端与落盘：单个 Cloudflare Worker 同时托管静态资源和 Durable Object 房间，`partyserver` + `y-partyserver` 承接 WebSocket，回放日志按 key 增量 + 128-key 分批写 DO storage，同域部署免 CORS。
-> - 增量回放：在 Durable Object 里记录每条 update 与 30 秒/50 次关键帧，回放页用 `ReplayPlayer` 预解码 base64 并增量推进（仅往回 seek 从快照重建），支持代码/画板/笔记与 1x/2x/4x 播放。
-> - 撤销隔离：`Y.UndoManager` 只跟踪本地 origin，CodeMirror 去掉自带 history，实测能只撤自己的输入。
-> - 工程与细节：路由与 Konva 画板按需 `React.lazy` 拆包，首屏 JS 从 1.34 MB 降至 324 kB；断线重连不卸载编辑器（`everSynced` 守卫）+ 1.5s 提示条；支持链接提码、二维码分享、计时器到时提醒、画板平移。
+> - **状态分层与多人协同**：基于 Yjs CRDT 同步代码/Markdown、笔记、图元与压缩底图；光标、60fps 渐隐激光笔与「跟随视角」走 50ms 节流 Awareness 不入文档；代码/笔记/画板拆分为 3 组独立 `Y.UndoManager`（仅追踪本机 origin）并移除 CodeMirror 内置 `history()`，实现跨区隔离且只撤自己的操作。
+> - **边缘服务端治理与安全**：单 Cloudflare Worker 同时托管静态资源与 Durable Object 房间，开启 WebSocket Hibernation；实现入口房码校验、单房 20 连接与 512 KiB 消息防护、基于 `y-partyserver` `isReadOnly` 的 `?view=1` 协议层只读旁观；用 Web 原生 `CompressionStream('gzip')` 对主文档与回放日志无损压缩并按 64 KiB 分块落盘（压缩率 >90%），落盘即清内存并设 24h 压实 / 7d 回收闹钟。
+> - **增量过程回放与前端性能**：复现同一份 Yjs 事件流实现 `1x/2x/4x` 增量回放与 64 格活跃密度热力条；通过路由/画板 `React.lazy` 与 CodeMirror 语言包按需动态加载，首屏 JS 从 1.34 MB 压至 326 kB（无 >500 kB chunk）；离屏包围盒渲染导出深色 2x PNG，并支持 JSON 导出与单事务导入续传。
 
-## 以后可能做
-
-视频、代码运行、房间列表、模板库、导出 PDF、面试官视角的回放评审。
-
-## 进度
-
-| 天 | 内容 | 状态 |
-| --- | --- | --- |
-| Day 0 | 脚手架、路由、首页创建/加入、房间壳、房间协议冒烟、试部署 | 完成 |
-| Day 1 | 前端打磨、错误/空状态、分享与短链 | 完成（先做了借鉴调研的两条：集中装配 Y.Doc、awareness 节流 50ms） |
-| Day 2 | CodeMirror + Y.Text 同步、成员列表、连接状态 | 完成 |
-| Day 3 | Konva 画板（笔/矩形/箭头/文字/橡皮）+ 撤销重做 | 完成 |
-| Day 4 | 多人光标、计时器、响应式 | 完成（页面拆分为 header/footer/notes/status，移动端顶栏不溢出） |
-| Day 5 | 事件日志 + 快照 + 回放页 | 完成（时间轴播放/暂停/1x/2x/4x，代码与画板都能还原） |
-| Day 6 | 断线重连、快捷键、移动端、部署 | 完成（修了断线卸载编辑器的 bug；临时部署成功，公网被本机 DNS 干扰无法确证） |
-| Day 7 | 双浏览器验收、性能、README、截图 | 完成（两客户端同步 16 字内容一致；200 图元 p50 5.6ms，绘制 p95 22.3ms） |
-| 优化收口 | 局域网 ID 降级、链接提码、二维码分享、宽屏分屏、画板平移、拆包、增量回放与 DO 分键落盘 | 完成（首屏 JS 1.34 MB → 324 kB，Edge 双标签页与 390px 移动端实测通过） |
-
-设计文档：[SPEC.md](./SPEC.md)（做什么）· [ARCHITECTURE.md](./ARCHITECTURE.md)（怎么做）· [AGENTS.md](./AGENTS.md)（硬约束）
+设计文档：[SPEC.md](./SPEC.md) · [ARCHITECTURE.md](./ARCHITECTURE.md) · [AGENTS.md](./AGENTS.md) · [开发日志](./docs/LOG.md)

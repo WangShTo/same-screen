@@ -1,8 +1,8 @@
 {
   "name": "same-screen",
   "private": true,
-  "version": "0.1.0",
-  "description": "一个链接，两个人远程讲代码：实时代码协同、自研 Konva 画板、同步计时与过程回放",
+  "version": "0.2.0",
+  "description": "零登录、单链接的实时轻协作讲解空间：代码/Markdown 协同、贴图批注白板、激光笔、跟随视角、只读旁观与时间轴过程回放",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -17,14 +17,15 @@ export default function Landing() {
   const [color, setColor] = useState(identity.color)
   const [mode, setMode] = useState<RoomMode>('code')
   const [code, setCode] = useState('')
+  const [joinViewOnly, setJoinViewOnly] = useState(false)
   const [error, setError] = useState('')
 
   const trimmed = name.trim()
 
-  function enter(roomId: string, isNew: boolean, selectedMode?: RoomMode) {
+  function enter(roomId: string, isNew: boolean, selectedMode?: RoomMode, viewOnly = false) {
     saveIdentity(trimmed, color)
     if (!isNew) {
-      navigate(`/room/${roomId}`)
+      navigate(`/room/${roomId}${viewOnly ? '?view=1' : ''}`)
       return
     }
     const query = selectedMode && selectedMode !== 'code' ? `?new=1&mode=${selectedMode}` : '?new=1'
@@ -51,7 +52,7 @@ export default function Landing() {
       return
     }
     setError('')
-    enter(normalized, false)
+    enter(normalized, false, undefined, joinViewOnly)
   }
 
   return (
@@ -144,6 +145,7 @@ export default function Landing() {
                 value={code}
                 onChange={(event) => {
                   setCode(extractRoomCode(event.target.value))
+                  setJoinViewOnly(false)
                   setError('')
                 }}
                 onPaste={(event) => {
@@ -152,6 +154,7 @@ export default function Landing() {
                   if (!text.includes('/room/') && !text.includes('/r/')) return
                   event.preventDefault()
                   setCode(extractRoomCode(text))
+                  setJoinViewOnly(/[?&]view=1(?:&|#|$)/.test(text))
                   setError('')
                 }}
                 onKeyDown={(event) => {
@@ -170,7 +173,7 @@ export default function Landing() {
                 onClick={handleJoin}
                 className="h-12 shrink-0 rounded-2xl border border-line px-5 text-sm text-fg-dim transition-colors hover:border-fg-faint/50 hover:text-fg"
               >
-                进入
+                {joinViewOnly ? '旁观' : '进入'}
               </button>
             </div>
           </div>

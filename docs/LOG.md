@@ -339,5 +339,27 @@
 - 真机触屏双指平移与真实操作系统剪贴板 `Ctrl+V` 截图粘贴（本轮通过文件上传与桌面中键拖拽完成实测）；
 - 浏览器原生 `showSaveFilePicker` 保存弹窗（无头自动化中强制走标准 `<a download>` 回退链路验证）；
 - `y-partyserver` 内部注册 `window.addEventListener('unload')` 在新版 Edge 控制台打印的 `Permissions policy violation: unload` 提示（属上游库行为，不影响功能）。
+
+## V2 收口、文档同步与 Edge 视觉实测 · 2026-12-06
+
+**做了什么**
+- 交互收口：`Landing.tsx` 粘贴含 `?view=1` 的完整只读链接时自动保留只读标志并将按钮切为「旁观」；`Whiteboard.tsx` 支持桌面拖放图片文件进画板（带虚线拖入提示）走统一压缩贴图链路；`Replay.tsx` 顶栏新增一键「分享回放」与「新建房间」入口。
+- 元信息与文档：`index.html`、`package.json`（升级 `0.2.0`）与 `README.md` 全部同步更新为 V2「轻协作讲解空间」定位、功能表、目录树、治理架构与简历要点，并替换嵌入 4 张新 Edge 实测截图。
+
+**已验证**
+- `npm run typecheck && vite build`（`exec-shim.cjs`）：0 error，所有 chunk `< 340 kB`。
+- 本地 `wrangler dev --port 8787` + `npm run smoke` 回归通过；Microsoft Edge（3 隔离上下文：桌面讲师 1440×900 / 旁观者 1280×840 / 手机 390×844）全链路实测 0 业务报错：
+  - 首页三模式选择、粘贴 `?view=1` 自动切换「旁观」并进只读模式；
+  - 宽屏文档 + Markdown 实时预览分屏（标题/引用/任务列表/表格/代码块）、侧边笔记、同步计时；
+  - 原生 `DataTransfer` 拖放架构图进画板 + 矩形/箭头/文字批注 + 激光笔发光红尾迹 + 旁观者跟随视角；
+  - 移动端 390×844 首页 / 房间 / 回放三页 `scrollWidth === clientWidth` 零横向溢出；
+  - 回放页 64 格热力条渲染、回放不含激光笔且保留贴图与批注、「分享回放」一键复制剪贴板校验通过。
+- 已逐张肉眼审查 4 张 Edge 实景截图：`docs/shots/v2-landing.png`、`v2-doc-split.png`、`v2-board-annotate.png`、`v2-replay-heatmap.png`。
+- 已核实 `.tmp` 与临时测试脚本已删除，8787 端口无残留监听进程。
+
+**未验证**
+- 正式 Cloudflare 账号公网部署与自定义域名访问；
+- 真机触屏双指平移手感与操作系统级 `Ctrl+V` 剪贴板图片粘贴；
+- DO `onAlarm` 24h 压实与 7d 回收真实时钟触发。
 - 计时器完整倒计时归零后的 UI 切换与旧 `replay` key 在线迁移路径。
 - 正式 Cloudflare 线上部署与 GitHub 仓库右侧 About 字段更新（需浏览器在 GitHub 网页手动填写）。

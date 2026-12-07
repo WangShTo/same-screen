@@ -95,6 +95,7 @@ export function Whiteboard({
   const [peerCursors, setPeerCursors] = useState<PeerCursor[]>([])
   const [spaceHeld, setSpaceHeld] = useState(false)
   const [panning, setPanning] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
   const [toast, setToast] = useState('')
 
   const panRef = useRef(pan)
@@ -754,6 +755,25 @@ export function Whiteboard({
     <div
       ref={wrapRef}
       className="grid-bg relative h-full w-full overflow-hidden bg-ink"
+      onDragOver={(event) => {
+        if (readOnly) return
+        if (!event.dataTransfer.types.includes('Files')) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'copy'
+        if (!dragOver) setDragOver(true)
+      }}
+      onDragLeave={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+        setDragOver(false)
+      }}
+      onDrop={(event) => {
+        setDragOver(false)
+        if (readOnly) return
+        const file = [...event.dataTransfer.files].find((f) => f.type.startsWith('image/'))
+        if (!file) return
+        event.preventDefault()
+        void insertImageBlob(file)
+      }}
       style={{
         cursor: panning ? 'grabbing' : spaceHeld || readOnly ? 'grab' : CURSOR[tool] ?? 'default',
         touchAction: 'none',
@@ -839,9 +859,15 @@ export function Whiteboard({
         />
       )}
 
+      {dragOver && !readOnly && (
+        <div className="pointer-events-none absolute inset-3 z-20 grid place-items-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-[1px]">
+          <span className="rounded-lg bg-panel/90 px-3 py-1.5 text-xs text-fg">松手将图片贴入画板作为底图</span>
+        </div>
+      )}
+
       {shapes.length === 0 && !draft && (
         <p className="pointer-events-none absolute inset-x-0 bottom-6 text-center text-xs text-fg-faint">
-          {readOnly ? '等待对方绘制，可拖动画板查看' : '画一笔，或 Ctrl+V 直接粘贴截图批注'}
+          {readOnly ? '等待对方绘制，可拖动画板查看' : '画一笔，或粘贴 / 拖入截图直接圈画'}
         </p>
       )}
     </div>
